@@ -84,7 +84,12 @@ void RunSession(application::IWorldStore& store,
     }
 
     const float now = host.TimeSeconds();
-    const float delta_time = now - last_time;
+    float delta_time = now - last_time;
+    if (delta_time < 0.0f) {
+      delta_time = 0.0f;
+    } else if (delta_time > 0.1f) {
+      delta_time = 0.1f;
+    }
     last_time = now;
     const FrameInput input = host.SampleInput();
 
@@ -119,7 +124,11 @@ void RunSession(application::IWorldStore& store,
     const bool aiming = PickVoxel(store.GetWorld(), camera).has_value();
     host.SetAiming(aiming);
 
-    renderer.BeginFrame();
+    if (!renderer.BeginFrame()) {
+      host.PollEvents();
+      last_time = host.TimeSeconds();
+      continue;
+    }
     renderer.Draw(camera.ViewProjection());
     if (host.ShowTouchHud()) {
       renderer.DrawOverlay(host.TouchHud());

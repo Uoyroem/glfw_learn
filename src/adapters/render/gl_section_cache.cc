@@ -96,8 +96,9 @@ void GlSectionCache::Upload(application::SectionId id,
   section.index_count = static_cast<int>(mesh.indices.size());
 }
 
-void GlSectionCache::BeginFrame() {
+bool GlSectionCache::BeginFrame() {
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+  return true;
 }
 
 void GlSectionCache::Draw(const application::Mat4& view_projection) {

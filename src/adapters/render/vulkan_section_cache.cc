@@ -7,6 +7,10 @@
 #include <string>
 #include <vector>
 
+#if defined(__ANDROID__)
+#include <android/log.h>
+#endif
+
 namespace glfw_learn::adapters {
 namespace {
 
@@ -15,6 +19,8 @@ void Check(VkResult result, const char* message) {
     throw std::runtime_error(message);
   }
 }
+
+constexpr std::uint64_t kVulkanWaitNs = 100000000ull;
 
 std::vector<char> ReadBinary(const std::filesystem::path& path) {
   std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -37,7 +43,9 @@ VulkanSectionCache::VulkanSectionCache(const IVulkanSurface& surface,
   CreateSurface();
   PickPhysicalDevice();
   CreateDevice();
-  CreateSwapchain();
+  if (!CreateSwapchain()) {
+    throw std::runtime_error("Vulkan surface has a zero extent");
+  }
   depth_format_ = FindDepthFormat();
   CreateRenderPass();
   CreateDepthResources();
@@ -113,15 +121,49 @@ void VulkanSectionCache::Upload(application::SectionId id,
       VK_BUFFER_USAGE_INDEX_BUFFER_BIT, mesh.indices.data());
 }
 
-void VulkanSectionCache::BeginFrame() {
-  Check(vkWaitForFences(device_, 1, &in_flight_, VK_TRUE, UINT64_MAX),
-        "Failed to wait for Vulkan frame fence");
+void VulkanSectionCache::NoteSurfaceResult(VkResult result) {
+  if (result == VK_ERROR_OUT_OF_DATE_KHR) {
+    swapchain_dirty_ = true;
+    suboptimal_ignored_ = false;
+  } else if (result == VK_SUBOPTIMAL_KHR && !suboptimal_ignored_) {
+    swapchain_dirty_ = true;
+    suboptimal_ignored_ = true;
+  }
+}
+
+bool VulkanSectionCache::BeginFrame() {
+  if (frame_open_) {
+    return false;
+  }
+  if (swapchain_ != VK_NULL_HANDLE) {
+    const VkResult waited =
+        vkWaitForFences(device_, 1, &in_flight_, VK_TRUE, kVulkanWaitNs);
+    if (waited == VK_TIMEOUT) {
+      return false;
+    }
+    Check(waited, "Failed to wait for Vulkan frame fence");
+  }
+  if (swapchain_ == VK_NULL_HANDLE || swapchain_dirty_) {
+    if (!RecreateSwapchain()) {
+      return false;
+    }
+  }
   DestroyBuffer(overlay_vertices_);
-  Check(vkResetFences(device_, 1, &in_flight_),
-        "Failed to reset Vulkan frame fence");
-  Check(vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, image_available_,
-                              VK_NULL_HANDLE, &image_index_),
-        "Failed to acquire Vulkan swapchain image");
+
+  const VkResult acquired =
+      vkAcquireNextImageKHR(device_, swapchain_, kVulkanWaitNs, image_available_,
+                            VK_NULL_HANDLE, &image_index_);
+  if (acquired == VK_TIMEOUT) {
+    return false;
+  }
+  if (acquired == VK_ERROR_OUT_OF_DATE_KHR) {
+    NoteSurfaceResult(acquired);
+    return false;
+  }
+  if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) {
+    Check(acquired, "Failed to acquire Vulkan swapchain image");
+  }
+  NoteSurfaceResult(acquired);
   Check(vkResetCommandBuffer(command_buffer_, 0),
         "Failed to reset Vulkan command buffer");
 
@@ -145,9 +187,14 @@ void VulkanSectionCache::BeginFrame() {
 
   VkViewport viewport{};
   viewport.x = 0.0f;
-  viewport.y = static_cast<float>(swapchain_extent_.height);
   viewport.width = static_cast<float>(swapchain_extent_.width);
-  viewport.height = -static_cast<float>(swapchain_extent_.height);
+  if (maintenance1_) {
+    viewport.y = static_cast<float>(swapchain_extent_.height);
+    viewport.height = -static_cast<float>(swapchain_extent_.height);
+  } else {
+    viewport.y = 0.0f;
+    viewport.height = static_cast<float>(swapchain_extent_.height);
+  }
   viewport.minDepth = 0.0f;
   viewport.maxDepth = 1.0f;
   vkCmdSetViewport(command_buffer_, 0, 1, &viewport);
@@ -156,12 +203,20 @@ void VulkanSectionCache::BeginFrame() {
   scissor.extent = swapchain_extent_;
   vkCmdSetScissor(command_buffer_, 0, 1, &scissor);
   vkCmdBindPipeline(command_buffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
+  frame_open_ = true;
+  return true;
 }
 
 void VulkanSectionCache::Draw(const application::Mat4& view_projection) {
+  application::Mat4 matrix = view_projection;
+  if (!maintenance1_) {
+    matrix.m[1] = -matrix.m[1];
+    matrix.m[5] = -matrix.m[5];
+    matrix.m[9] = -matrix.m[9];
+    matrix.m[13] = -matrix.m[13];
+  }
   vkCmdPushConstants(command_buffer_, pipeline_layout_,
-                     VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(view_projection.m),
-                     view_projection.m);
+                     VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(matrix.m), matrix.m);
 
   for (const auto& [_, section] : sections_) {
     if (section.index_count == 0) {
@@ -195,8 +250,10 @@ void VulkanSectionCache::DrawOverlay(
   for (const application::HudRect& rect : rects) {
     const float x0 = rect.x * 2.0f - 1.0f;
     const float x1 = (rect.x + rect.w) * 2.0f - 1.0f;
-    const float y0 = 1.0f - rect.y * 2.0f;
-    const float y1 = 1.0f - (rect.y + rect.h) * 2.0f;
+    const float y_top = rect.y * 2.0f - 1.0f;
+    const float y_bottom = (rect.y + rect.h) * 2.0f - 1.0f;
+    const float y0 = maintenance1_ ? -y_top : y_top;
+    const float y1 = maintenance1_ ? -y_bottom : y_bottom;
     const HudVertex corners[4] = {
         {x0, y0, rect.r, rect.g, rect.b, rect.a},
         {x1, y0, rect.r, rect.g, rect.b, rect.a},
@@ -222,6 +279,10 @@ void VulkanSectionCache::DrawOverlay(
 }
 
 void VulkanSectionCache::EndFrame() {
+  if (!frame_open_) {
+    return;
+  }
+  frame_open_ = false;
   vkCmdEndRenderPass(command_buffer_);
   Check(vkEndCommandBuffer(command_buffer_),
         "Failed to end Vulkan command buffer");
@@ -237,6 +298,8 @@ void VulkanSectionCache::EndFrame() {
   submit.pCommandBuffers = &command_buffer_;
   submit.signalSemaphoreCount = 1;
   submit.pSignalSemaphores = &render_finished_;
+  Check(vkResetFences(device_, 1, &in_flight_),
+        "Failed to reset Vulkan frame fence");
   Check(vkQueueSubmit(graphics_queue_, 1, &submit, in_flight_),
         "Failed to submit Vulkan command buffer");
 
@@ -247,8 +310,16 @@ void VulkanSectionCache::EndFrame() {
   present.swapchainCount = 1;
   present.pSwapchains = &swapchain_;
   present.pImageIndices = &image_index_;
-  Check(vkQueuePresentKHR(present_queue_, &present),
-        "Failed to present Vulkan swapchain image");
+  const VkResult presented = vkQueuePresentKHR(present_queue_, &present);
+  if (presented == VK_ERROR_OUT_OF_DATE_KHR || presented == VK_SUBOPTIMAL_KHR) {
+    NoteSurfaceResult(presented);
+#if defined(__ANDROID__)
+    __android_log_print(ANDROID_LOG_INFO, "glfw_learn",
+                        "swapchain present result %d", static_cast<int>(presented));
+#endif
+    return;
+  }
+  Check(presented, "Failed to present Vulkan swapchain image");
 }
 
 void VulkanSectionCache::CreateInstance() {
@@ -329,20 +400,37 @@ void VulkanSectionCache::CreateDevice() {
     queues.push_back(present);
   }
 
-  const char* extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+  std::uint32_t extension_count = 0;
+  vkEnumerateDeviceExtensionProperties(physical_device_, nullptr,
+                                       &extension_count, nullptr);
+  std::vector<VkExtensionProperties> available(extension_count);
+  vkEnumerateDeviceExtensionProperties(physical_device_, nullptr,
+                                       &extension_count, available.data());
+  maintenance1_ = false;
+  for (const VkExtensionProperties& extension : available) {
+    if (std::strcmp(extension.extensionName, VK_KHR_MAINTENANCE1_EXTENSION_NAME) ==
+        0) {
+      maintenance1_ = true;
+    }
+  }
+
+  std::vector<const char*> extensions = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+  if (maintenance1_) {
+    extensions.push_back(VK_KHR_MAINTENANCE1_EXTENSION_NAME);
+  }
   VkDeviceCreateInfo info{};
   info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
   info.queueCreateInfoCount = static_cast<std::uint32_t>(queues.size());
   info.pQueueCreateInfos = queues.data();
-  info.enabledExtensionCount = 1;
-  info.ppEnabledExtensionNames = extensions;
+  info.enabledExtensionCount = static_cast<std::uint32_t>(extensions.size());
+  info.ppEnabledExtensionNames = extensions.data();
   Check(vkCreateDevice(physical_device_, &info, nullptr, &device_),
         "Failed to create Vulkan device");
   vkGetDeviceQueue(device_, graphics_family_, 0, &graphics_queue_);
   vkGetDeviceQueue(device_, present_family_, 0, &present_queue_);
 }
 
-void VulkanSectionCache::CreateSwapchain() {
+bool VulkanSectionCache::CreateSwapchain() {
   VkSurfaceCapabilitiesKHR caps{};
   vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device_, surface_, &caps);
 
@@ -350,6 +438,9 @@ void VulkanSectionCache::CreateSwapchain() {
   vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device_, surface_, &format_count,
                                        nullptr);
   std::vector<VkSurfaceFormatKHR> formats(format_count);
+  if (format_count == 0) {
+    return false;
+  }
   vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device_, surface_, &format_count,
                                        formats.data());
   VkSurfaceFormatKHR chosen = formats.front();
@@ -376,7 +467,7 @@ void VulkanSectionCache::CreateSwapchain() {
     swapchain_extent_ = caps.currentExtent;
   }
   if (swapchain_extent_.width == 0 || swapchain_extent_.height == 0) {
-    throw std::runtime_error("Vulkan surface has a zero extent");
+    return false;
   }
 
   std::uint32_t image_count = caps.minImageCount + 1;
@@ -446,6 +537,46 @@ void VulkanSectionCache::CreateSwapchain() {
     Check(vkCreateImageView(device_, &view, nullptr, &swapchain_views_[i]),
           "Failed to create Vulkan swapchain image view");
   }
+  return true;
+}
+
+bool VulkanSectionCache::RecreateSwapchain() {
+  vkDeviceWaitIdle(device_);
+  const VkFormat old_format = swapchain_format_;
+  DestroySwapchain();
+  if (!CreateSwapchain()) {
+    swapchain_dirty_ = true;
+    return false;
+  }
+  if (swapchain_format_ != old_format) {
+    if (hud_pipeline_ != VK_NULL_HANDLE) {
+      vkDestroyPipeline(device_, hud_pipeline_, nullptr);
+      hud_pipeline_ = VK_NULL_HANDLE;
+    }
+    if (hud_layout_ != VK_NULL_HANDLE) {
+      vkDestroyPipelineLayout(device_, hud_layout_, nullptr);
+      hud_layout_ = VK_NULL_HANDLE;
+    }
+    if (pipeline_ != VK_NULL_HANDLE) {
+      vkDestroyPipeline(device_, pipeline_, nullptr);
+      pipeline_ = VK_NULL_HANDLE;
+    }
+    if (pipeline_layout_ != VK_NULL_HANDLE) {
+      vkDestroyPipelineLayout(device_, pipeline_layout_, nullptr);
+      pipeline_layout_ = VK_NULL_HANDLE;
+    }
+    if (render_pass_ != VK_NULL_HANDLE) {
+      vkDestroyRenderPass(device_, render_pass_, nullptr);
+      render_pass_ = VK_NULL_HANDLE;
+    }
+    CreateRenderPass();
+    CreatePipeline();
+    CreateHudPipeline();
+  }
+  CreateDepthResources();
+  CreateFramebuffers();
+  swapchain_dirty_ = false;
+  return true;
 }
 
 void VulkanSectionCache::CreateRenderPass() {

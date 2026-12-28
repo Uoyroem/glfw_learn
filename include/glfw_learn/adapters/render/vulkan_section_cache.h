@@ -21,7 +21,7 @@ class VulkanSectionCache final : public application::IGpuCache,
 
   void Upload(application::SectionId id,
               const application::SectionMesh& mesh) override;
-  void BeginFrame() override;
+  bool BeginFrame() override;
   void Draw(const application::Mat4& view_projection) override;
   void DrawOverlay(const std::vector<application::HudRect>& rects) override;
   void EndFrame() override;
@@ -50,7 +50,9 @@ class VulkanSectionCache final : public application::IGpuCache,
   void CreateSurface();
   void PickPhysicalDevice();
   void CreateDevice();
-  void CreateSwapchain();
+  bool CreateSwapchain();
+  bool RecreateSwapchain();
+  void NoteSurfaceResult(VkResult result);
   void CreateRenderPass();
   void CreateDepthResources();
   void CreateFramebuffers();
@@ -104,6 +106,10 @@ class VulkanSectionCache final : public application::IGpuCache,
   VkFence in_flight_ = VK_NULL_HANDLE;
 
   std::uint32_t image_index_ = 0;
+  bool maintenance1_ = false;
+  bool swapchain_dirty_ = false;
+  bool frame_open_ = false;
+  bool suboptimal_ignored_ = false;
   std::unordered_map<application::SectionId, GpuSection, SectionIdHash> sections_;
 };
 

@@ -80,33 +80,45 @@ extern "C" void android_main(android_app* app) {
   try {
     const glfw_learn::adapters::ResourceLoader resources(ExtractResources(app));
     while (app->destroyRequested == 0) {
-      while (app->window == nullptr && app->destroyRequested == 0) {
-        host.PollEvents();
-      }
-      if (app->destroyRequested != 0) {
-        break;
-      }
+      try {
+        while (app->window == nullptr && app->destroyRequested == 0) {
+          host.PollEvents();
+        }
+        if (app->destroyRequested != 0) {
+          break;
+        }
 
-      std::unique_ptr<glfw_learn::adapters::AndroidVulkanSurface> surface;
-      std::unique_ptr<glfw_learn::adapters::VulkanSectionCache> gpu;
-      host.SetOnWindowClosed([&] {
+        std::unique_ptr<glfw_learn::adapters::AndroidVulkanSurface> surface;
+        std::unique_ptr<glfw_learn::adapters::VulkanSectionCache> gpu;
+        host.SetOnWindowClosed([&] {
+          gpu.reset();
+          surface.reset();
+        });
+        host.Rearm();
+        surface = std::make_unique<glfw_learn::adapters::AndroidVulkanSurface>(
+            app->window);
+        gpu = std::make_unique<glfw_learn::adapters::VulkanSectionCache>(
+            *surface, resources);
+        glfw_learn::adapters::MemoryWorldStore store;
+        glfw_learn::adapters::SectionIndex sections;
+        glfw_learn::adapters::NaiveMesher mesher;
+        __android_log_print(ANDROID_LOG_INFO, "glfw_learn", "session start");
+        glfw_learn::sandbox::RunSession(store, sections, mesher, *gpu, *gpu,
+                                        host);
         gpu.reset();
         surface.reset();
-      });
-      host.Rearm();
-      surface = std::make_unique<glfw_learn::adapters::AndroidVulkanSurface>(
-          app->window);
-      gpu = std::make_unique<glfw_learn::adapters::VulkanSectionCache>(*surface,
-                                                                       resources);
-      glfw_learn::adapters::MemoryWorldStore store;
-      glfw_learn::adapters::SectionIndex sections;
-      glfw_learn::adapters::NaiveMesher mesher;
-      __android_log_print(ANDROID_LOG_INFO, "glfw_learn", "session start");
-      glfw_learn::sandbox::RunSession(store, sections, mesher, *gpu, *gpu, host);
-      gpu.reset();
-      surface.reset();
+      } catch (const std::exception& error) {
+        __android_log_print(ANDROID_LOG_ERROR, "glfw_learn", "%s", error.what());
+        host.Rearm();
+        while (app->destroyRequested == 0 && app->window == nullptr) {
+          host.PollEvents();
+        }
+      }
     }
   } catch (const std::exception& error) {
     __android_log_print(ANDROID_LOG_ERROR, "glfw_learn", "%s", error.what());
+    while (app->destroyRequested == 0) {
+      host.PollEvents();
+    }
   }
 }

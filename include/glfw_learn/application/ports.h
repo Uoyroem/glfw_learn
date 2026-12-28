@@ -79,7 +79,7 @@ class IGpuCache {
 class IRenderer {
  public:
   virtual ~IRenderer() = default;
-  virtual void BeginFrame() = 0;
+  virtual bool BeginFrame() = 0;
   virtual void Draw(const Mat4& view_projection) = 0;
   virtual void DrawOverlay(const std::vector<HudRect>& rects) { (void)rects; }
   virtual void EndFrame() = 0;
