@@ -12,9 +12,10 @@
 namespace glfw_learn::sandbox {
 namespace {
 
-constexpr float kPhysicsStepSeconds = 0.08f;
-constexpr float kPickDistance = 80.0f;
-constexpr float kPickStride = 0.2f;
+constexpr float kPickDistance = 80000.0f;
+constexpr float kPickStride = 64.0f;
+constexpr float kPushUnitsPerSecond = 2048.0f;
+constexpr float kFallUnitsPerSecond = 4096.0f;
 
 std::optional<domain::VoxelId> PickVoxel(const domain::World& world,
                                          const Camera& camera) {
@@ -38,13 +39,6 @@ std::optional<domain::VoxelId> PickVoxel(const domain::World& world,
   return std::nullopt;
 }
 
-void PushAimed(application::PushVoxel& push, std::optional<domain::VoxelId> id,
-               int axis, domain::Vec3i delta) {
-  if (id.has_value() && axis != 0) {
-    push.Execute(*id, delta);
-  }
-}
-
 }  // namespace
 
 void RunSession(application::IWorldStore& store,
@@ -64,7 +58,8 @@ void RunSession(application::IWorldStore& store,
 
   float last_time = host.TimeSeconds();
   bool painted = false;
-  float physics_accum = 0.0f;
+  float push_accum = 0.0f;
+  float fall_accum = 0.0f;
 
   while (!host.ShouldClose()) {
     if (!host.CanDraw()) {
@@ -109,39 +104,51 @@ void RunSession(application::IWorldStore& store,
 
     const std::optional<domain::VoxelId> looked =
         PickVoxel(store.GetWorld(), camera);
-    const int step = domain::kGridStep;
-    PushAimed(push, looked, input.push_x,
-              domain::Vec3i{input.push_x * step, 0, 0});
-    PushAimed(push, looked, input.push_y, domain::Vec3i{0, input.push_y * step, 0});
-    PushAimed(push, looked, input.push_z,
-              domain::Vec3i{0, 0, input.push_z * step});
-    if (looked.has_value() && input.push_forward != 0) {
-      float fx = 0;
-      float fy = 0;
-      float fz = 0;
-      camera.Forward(fx, fy, fz);
-      domain::Vec3i delta = HorizontalGridStep(fx, fz, step);
-      if (input.push_forward < 0) {
-        delta = domain::Vec3i{-delta.x, -delta.y, -delta.z};
-      }
-      push.Execute(*looked, delta);
+    const bool pushing = looked.has_value() &&
+                         (input.push_x != 0 || input.push_y != 0 ||
+                          input.push_z != 0 || input.push_forward != 0 ||
+                          input.push_strafe != 0);
+    if (pushing) {
+      push_accum += kPushUnitsPerSecond * delta_time;
+    } else {
+      push_accum = 0.0f;
     }
-    if (looked.has_value() && input.push_strafe != 0) {
-      float rx = 0;
-      float ry = 0;
-      float rz = 0;
-      camera.Right(rx, ry, rz);
-      domain::Vec3i delta = HorizontalGridStep(rx, rz, step);
-      if (input.push_strafe < 0) {
-        delta = domain::Vec3i{-delta.x, -delta.y, -delta.z};
+    while (looked.has_value() && push_accum >= 1.0f) {
+      const int step = domain::kGridStep;
+      if (input.push_x != 0) {
+        push.Execute(*looked, domain::Vec3i{input.push_x * step, 0, 0});
+      } else if (input.push_y != 0) {
+        push.Execute(*looked, domain::Vec3i{0, input.push_y * step, 0});
+      } else if (input.push_z != 0) {
+        push.Execute(*looked, domain::Vec3i{0, 0, input.push_z * step});
+      } else if (input.push_forward != 0) {
+        float fx = 0;
+        float fy = 0;
+        float fz = 0;
+        camera.Forward(fx, fy, fz);
+        domain::Vec3i delta = HorizontalGridStep(fx, fz, step);
+        if (input.push_forward < 0) {
+          delta = domain::Vec3i{-delta.x, -delta.y, -delta.z};
+        }
+        push.Execute(*looked, delta);
+      } else if (input.push_strafe != 0) {
+        float rx = 0;
+        float ry = 0;
+        float rz = 0;
+        camera.Right(rx, ry, rz);
+        domain::Vec3i delta = HorizontalGridStep(rx, rz, step);
+        if (input.push_strafe < 0) {
+          delta = domain::Vec3i{-delta.x, -delta.y, -delta.z};
+        }
+        push.Execute(*looked, delta);
       }
-      push.Execute(*looked, delta);
+      push_accum -= 1.0f;
     }
 
-    physics_accum += delta_time;
-    while (physics_accum >= kPhysicsStepSeconds) {
+    fall_accum += kFallUnitsPerSecond * delta_time;
+    while (fall_accum >= 1.0f) {
       physics.Execute();
-      physics_accum -= kPhysicsStepSeconds;
+      fall_accum -= 1.0f;
     }
 
     sync.Execute();

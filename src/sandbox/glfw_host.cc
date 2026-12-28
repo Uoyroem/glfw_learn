@@ -49,24 +49,12 @@ FrameInput GlfwSessionHost::SampleInput() {
   last_mouse_y_ = mouse_y;
   input.paint = window_.KeyPressed(GLFW_KEY_R);
 
-  if (Edge(push_left_, window_.KeyPressed(GLFW_KEY_LEFT))) {
-    input.push_x = -1;
-  }
-  if (Edge(push_right_, window_.KeyPressed(GLFW_KEY_RIGHT))) {
-    input.push_x = 1;
-  }
-  if (Edge(push_forward_, window_.KeyPressed(GLFW_KEY_UP))) {
-    input.push_z = -1;
-  }
-  if (Edge(push_back_, window_.KeyPressed(GLFW_KEY_DOWN))) {
-    input.push_z = 1;
-  }
-  if (Edge(push_up_, window_.KeyPressed(GLFW_KEY_PAGE_UP))) {
-    input.push_y = 1;
-  }
-  if (Edge(push_down_, window_.KeyPressed(GLFW_KEY_PAGE_DOWN))) {
-    input.push_y = -1;
-  }
+  input.push_x = static_cast<int>(window_.KeyPressed(GLFW_KEY_RIGHT)) -
+                 static_cast<int>(window_.KeyPressed(GLFW_KEY_LEFT));
+  input.push_z = static_cast<int>(window_.KeyPressed(GLFW_KEY_DOWN)) -
+                 static_cast<int>(window_.KeyPressed(GLFW_KEY_UP));
+  input.push_y = static_cast<int>(window_.KeyPressed(GLFW_KEY_PAGE_UP)) -
+                 static_cast<int>(window_.KeyPressed(GLFW_KEY_PAGE_DOWN));
   return input;
 }
 

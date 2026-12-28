@@ -8,7 +8,13 @@
 namespace glfw_learn::adapters {
 namespace {
 
-constexpr int kCoverageStep = domain::kMinVoxelSize;
+int CoverageStep(const std::vector<domain::Voxel>& snapshot) {
+  int step = domain::kGridResolution;
+  for (const domain::Voxel& voxel : snapshot) {
+    step = std::min(step, voxel.Extent());
+  }
+  return std::max(1, step);
+}
 
 domain::Vec3i FaceProbe(const domain::Voxel& voxel, domain::FaceDir face, int u,
                         int v) {
@@ -93,8 +99,9 @@ void EmitQuad(application::SectionMesh& mesh, const domain::Voxel& voxel,
   const float x0 = static_cast<float>(voxel.origin.x);
   const float y0 = static_cast<float>(voxel.origin.y);
   const float z0 = static_cast<float>(voxel.origin.z);
-  const float x1 = static_cast<float>(voxel.origin.x + voxel.size);
-  const float y1 = static_cast<float>(voxel.origin.y + voxel.size);
+  const int extent = voxel.Extent();
+  const float x1 = static_cast<float>(voxel.origin.x + extent);
+  const float y1 = static_cast<float>(voxel.origin.y + extent);
   const float fu0 = static_cast<float>(u0);
   const float fv0 = static_cast<float>(v0);
   const float fu1 = static_cast<float>(u1);
@@ -103,10 +110,10 @@ void EmitQuad(application::SectionMesh& mesh, const domain::Voxel& voxel,
   application::MeshVertex corners[4]{};
   switch (face) {
     case domain::FaceDir::Front:
-      corners[0] = {fu0, fv0, static_cast<float>(voxel.origin.z + voxel.size), r, g, b};
-      corners[1] = {fu1, fv0, static_cast<float>(voxel.origin.z + voxel.size), r, g, b};
-      corners[2] = {fu1, fv1, static_cast<float>(voxel.origin.z + voxel.size), r, g, b};
-      corners[3] = {fu0, fv1, static_cast<float>(voxel.origin.z + voxel.size), r, g, b};
+      corners[0] = {fu0, fv0, static_cast<float>(voxel.origin.z + extent), r, g, b};
+      corners[1] = {fu1, fv0, static_cast<float>(voxel.origin.z + extent), r, g, b};
+      corners[2] = {fu1, fv1, static_cast<float>(voxel.origin.z + extent), r, g, b};
+      corners[3] = {fu0, fv1, static_cast<float>(voxel.origin.z + extent), r, g, b};
       break;
     case domain::FaceDir::Back:
       corners[0] = {fu1, fv0, z0, r, g, b};
@@ -148,17 +155,18 @@ void EmitQuad(application::SectionMesh& mesh, const domain::Voxel& voxel,
 
 void EmitVisibleFace(application::SectionMesh& mesh, const domain::Voxel& voxel,
                      domain::FaceDir face,
-                     const std::vector<domain::Voxel>& snapshot) {
+                     const std::vector<domain::Voxel>& snapshot,
+                     int coverage_step) {
   int u0 = 0;
   int v0 = 0;
   FaceAxes(voxel, face, u0, v0);
-  const int cells = std::max(1, voxel.size / kCoverageStep);
+  const int cells = std::max(1, voxel.Extent() / coverage_step);
   std::vector<char> covered(static_cast<std::size_t>(cells * cells), 0);
 
   for (int v = 0; v < cells; ++v) {
     for (int u = 0; u < cells; ++u) {
       covered[static_cast<std::size_t>(v * cells + u)] = static_cast<char>(
-          CellCovered(voxel, face, u0 + u * kCoverageStep, v0 + v * kCoverageStep,
+          CellCovered(voxel, face, u0 + u * coverage_step, v0 + v * coverage_step,
                       snapshot));
     }
   }
@@ -200,9 +208,9 @@ void EmitVisibleFace(application::SectionMesh& mesh, const domain::Voxel& voxel,
         }
       }
 
-      EmitQuad(mesh, voxel, face, u0 + u * kCoverageStep, v0 + v * kCoverageStep,
-               u0 + (u + width) * kCoverageStep,
-               v0 + (v + height) * kCoverageStep);
+      EmitQuad(mesh, voxel, face, u0 + u * coverage_step, v0 + v * coverage_step,
+               u0 + (u + width) * coverage_step,
+               v0 + (v + height) * coverage_step);
     }
   }
 }
@@ -218,12 +226,14 @@ application::SectionMesh NaiveMesher::Build(
     application::SectionId id,
     const std::vector<domain::Voxel>& snapshot) const {
   application::SectionMesh mesh;
+  const int coverage_step = CoverageStep(snapshot);
   for (const domain::Voxel& voxel : snapshot) {
     if (!VoxelStartsInSection(voxel, id)) {
       continue;
     }
     for (int face = 0; face < domain::kFaceCount; ++face) {
-      EmitVisibleFace(mesh, voxel, static_cast<domain::FaceDir>(face), snapshot);
+      EmitVisibleFace(mesh, voxel, static_cast<domain::FaceDir>(face), snapshot,
+                      coverage_step);
     }
   }
   return mesh;

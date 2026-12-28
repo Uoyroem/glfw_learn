@@ -5,8 +5,10 @@
 
 namespace glfw_learn::domain {
 
-std::optional<VoxelId> World::AddVoxel(Vec3i origin, int size, FaceProps fill) {
-  if (!IsPowerOfTwoSize(size) || !IsAligned(origin, size)) {
+std::optional<VoxelId> World::AddVoxel(Vec3i origin, int level, FaceProps fill) {
+  const int size = SizeCodeFromLevel(level);
+  const int extent = VoxelExtent(size);
+  if (extent <= 0 || !IsAligned(origin, extent)) {
     return std::nullopt;
   }
 
@@ -52,8 +54,9 @@ bool World::SetFace(VoxelId id, FaceDir face, FaceProps props) {
   return true;
 }
 
-bool World::SetEditGrid(int size) {
-  if (!IsPowerOfTwoSize(size)) {
+bool World::SetEditGrid(int level) {
+  const int size = SizeCodeFromLevel(level);
+  if (size == 0) {
     return false;
   }
   grid_.size = size;

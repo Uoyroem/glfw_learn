@@ -74,7 +74,7 @@ void Camera::Rebuild() {
   const glm::mat4 view = glm::lookAt(position, position + forward,
                                     glm::vec3(0.0f, 1.0f, 0.0f));
   const glm::mat4 projection =
-      glm::perspective(glm::radians(60.0f), aspect_, 0.1f, 200.0f);
+      glm::perspective(glm::radians(60.0f), aspect_, 1.0f, 200000.0f);
   const glm::mat4 vp = projection * view;
   const float* values = glm::value_ptr(vp);
   std::copy(values, values + 16, view_projection_.m);
