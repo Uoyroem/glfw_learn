@@ -26,6 +26,11 @@ int main() {
   domain::World world;
   Expect(domain::IsPowerOfTwoSize(4), "size 4 is a power of two");
   Expect(!domain::IsPowerOfTwoSize(3), "size 3 is rejected");
+  Expect(domain::IsPowerOfTwoSize(domain::kMaxVoxelSize),
+         "max voxel size is accepted");
+  Expect(!domain::IsPowerOfTwoSize(domain::kMaxVoxelSize * 2),
+         "size above the max is rejected");
+  Expect(domain::kMaxVoxelSize == 4096, "default max voxel size is 4096");
 
   const auto big = world.AddVoxel(domain::Vec3i{0, 0, 0}, 4, {});
   Expect(big.has_value(), "aligned size-4 voxel is created");
@@ -116,6 +121,63 @@ int main() {
       6;
   Expect(covered_quads == 17,
          "fully covered mixed-size side hides the large face");
+
+  domain::World oversized;
+  Expect(!oversized
+              .AddVoxel(domain::Vec3i{0, 0, 0}, domain::kMaxVoxelSize * 2, {})
+              .has_value(),
+         "voxel larger than the max grid size is rejected");
+  Expect(oversized.AddVoxel(domain::Vec3i{0, 0, 0}, domain::kMaxVoxelSize, {})
+             .has_value(),
+         "voxel of the max grid size is created");
+  Expect(!oversized.SetEditGrid(domain::kMaxVoxelSize * 2),
+         "edit grid cannot exceed the max size");
+  Expect(oversized.SetEditGrid(domain::kMaxVoxelSize),
+         "edit grid can use the max size");
+
+  domain::World sliding;
+  const auto slider = sliding.AddVoxel(domain::Vec3i{0, 0, 0}, 4, {});
+  Expect(slider.has_value(), "size-4 voxel is created for sliding");
+  Expect(sliding.Push(*slider, domain::Vec3i{domain::kGridStep, 0, 0}),
+         "voxel moves by one grid step");
+  Expect(sliding.Find(*slider)->origin.x == domain::kGridStep,
+         "moved voxel stays on the grid");
+  Expect(!sliding.Push(*slider, domain::Vec3i{1, 0, 0}),
+         "sub-grid step is rejected");
+  Expect(!sliding.Push(
+             *slider, domain::Vec3i{domain::kGridStep, domain::kGridStep, 0}),
+         "diagonal step is rejected");
+
+  domain::World pushing;
+  const auto first = pushing.AddVoxel(domain::Vec3i{0, 0, 0}, 2, {});
+  const auto second = pushing.AddVoxel(domain::Vec3i{2, 0, 0}, 2, {});
+  const auto third = pushing.AddVoxel(domain::Vec3i{4, 0, 0}, 2, {});
+  Expect(first && second && third, "push chain voxels are created");
+  Expect(pushing.Push(*first, domain::Vec3i{domain::kGridStep, 0, 0}),
+         "push moves a blocked chain");
+  Expect(pushing.Find(*first)->origin.x == 2, "pusher advances one step");
+  Expect(pushing.Find(*second)->origin.x == 4, "middle voxel is pushed");
+  Expect(pushing.Find(*third)->origin.x == 6, "last voxel is pushed");
+  Expect(pushing.Overlapping(pushing.Find(*first)->Bounds()).size() == 1,
+         "pushed voxels do not overlap");
+
+  domain::World falling;
+  const auto floater = falling.AddVoxel(domain::Vec3i{0, 4, 0}, 2, {});
+  Expect(floater.has_value(), "floating voxel is created");
+  Expect(falling.StepGravity() == 1, "unsupported voxel falls one grid step");
+  Expect(falling.Find(*floater)->origin.y == 2,
+         "fallen voxel stays on the grid");
+  falling.StepGravity();
+  Expect(falling.Find(*floater)->origin.y == 0, "voxel falls onto the ground");
+  Expect(falling.StepGravity() == 0, "grounded voxel does not fall through");
+  Expect(!falling.Push(*floater, domain::Vec3i{0, -domain::kGridStep, 0}),
+         "push into the ground is rejected");
+
+  domain::World stacked;
+  stacked.AddVoxel(domain::Vec3i{0, 0, 0}, 2, {});
+  const auto top = stacked.AddVoxel(domain::Vec3i{0, 2, 0}, 2, {});
+  Expect(stacked.StepGravity() == 0, "supported voxel does not fall");
+  Expect(stacked.Find(*top)->origin.y == 2, "supported voxel keeps its height");
 
   if (failures != 0) {
     std::cerr << failures << " checks failed\n";

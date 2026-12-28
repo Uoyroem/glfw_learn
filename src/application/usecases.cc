@@ -26,12 +26,26 @@ void CreateDemoWorld::Execute() {
   cap.b = 40;
   world.AddVoxel(domain::Vec3i{20, 4, 0}, 2, cap);
   world.AddVoxel(domain::Vec3i{22, 4, 0}, 2, cap);
+
+  domain::FaceProps crate;
+  crate.r = 210;
+  crate.g = 90;
+  crate.b = 40;
+  world.AddVoxel(domain::Vec3i{8, 2, 8}, 2, crate);
+  world.AddVoxel(domain::Vec3i{12, 2, 10}, 2, crate);
+  world.AddVoxel(domain::Vec3i{12, 4, 10}, 2, crate);
 }
 
 bool PaintVoxelFace::Execute(domain::VoxelId id, domain::FaceDir face,
                              domain::FaceProps props) {
   return store_.GetWorld().SetFace(id, face, props);
 }
+
+bool PushVoxel::Execute(domain::VoxelId id, domain::Vec3i delta) {
+  return store_.GetWorld().Push(id, delta);
+}
+
+int StepVoxelPhysics::Execute() { return store_.GetWorld().StepGravity(); }
 
 void SyncPresentation::Execute() {
   const std::vector<domain::WorldChange> changes = store_.DrainChanges();

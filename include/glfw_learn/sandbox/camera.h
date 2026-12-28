@@ -11,6 +11,8 @@ class Camera {
   void Update(float delta_time, float move_x, float move_y, float move_z,
               float mouse_dx, float mouse_dy);
   application::Mat4 ViewProjection() const;
+  void Position(float& x, float& y, float& z) const;
+  void Forward(float& x, float& y, float& z) const;
 
  private:
   void Rebuild();

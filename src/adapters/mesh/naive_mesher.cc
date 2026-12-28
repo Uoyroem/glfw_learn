@@ -8,7 +8,7 @@
 namespace glfw_learn::adapters {
 namespace {
 
-constexpr int kCoverageStep = 2;
+constexpr int kCoverageStep = domain::kMinVoxelSize;
 
 domain::Vec3i FaceProbe(const domain::Voxel& voxel, domain::FaceDir face, int u,
                         int v) {

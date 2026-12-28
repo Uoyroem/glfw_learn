@@ -22,6 +22,24 @@ class PaintVoxelFace {
   IWorldStore& store_;
 };
 
+class PushVoxel {
+ public:
+  explicit PushVoxel(IWorldStore& store) : store_(store) {}
+  bool Execute(domain::VoxelId id, domain::Vec3i delta);
+
+ private:
+  IWorldStore& store_;
+};
+
+class StepVoxelPhysics {
+ public:
+  explicit StepVoxelPhysics(IWorldStore& store) : store_(store) {}
+  int Execute();
+
+ private:
+  IWorldStore& store_;
+};
+
 class SyncPresentation {
  public:
   SyncPresentation(IWorldStore& store, ISectionIndex& sections, IMesher& mesher,
