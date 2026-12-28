@@ -13,6 +13,19 @@ void CreateDemoWorld::Execute() {
       world.AddVoxel(domain::Vec3i{i * 2, 0, j * 2}, 2, fill);
     }
   }
+
+  domain::FaceProps big;
+  big.r = 40;
+  big.g = 120;
+  big.b = 220;
+  world.AddVoxel(domain::Vec3i{20, 0, 0}, 4, big);
+
+  domain::FaceProps cap;
+  cap.r = 220;
+  cap.g = 180;
+  cap.b = 40;
+  world.AddVoxel(domain::Vec3i{20, 4, 0}, 2, cap);
+  world.AddVoxel(domain::Vec3i{22, 4, 0}, 2, cap);
 }
 
 bool PaintVoxelFace::Execute(domain::VoxelId id, domain::FaceDir face,
