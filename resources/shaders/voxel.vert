@@ -1,12 +1,11 @@
 #version 420 core
 layout (location = 0) in vec3 position;
-layout (location = 1) in mat4 model;
-layout (location = 5) in vec4 color;
+layout (location = 1) in vec3 color;
 uniform mat4 vp;
 
-out vec4 ocolor;
+out vec3 vcolor;
 
 void main() {
-  ocolor = color;
-  gl_Position = vp * model * vec4(position, 1.0f);
+  vcolor = color;
+  gl_Position = vp * vec4(position, 1.0);
 }

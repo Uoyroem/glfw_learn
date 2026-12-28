@@ -1,0 +1,35 @@
+#pragma once
+
+#include <optional>
+#include <unordered_map>
+#include <vector>
+
+#include "glfw_learn/domain/types.h"
+
+namespace glfw_learn::domain {
+
+class World {
+ public:
+  std::optional<VoxelId> AddVoxel(Vec3i origin, int size, FaceProps fill);
+  bool RemoveVoxel(VoxelId id);
+  bool SetFace(VoxelId id, FaceDir face, FaceProps props);
+  bool SetEditGrid(int size);
+
+  const Voxel* Find(VoxelId id) const;
+  const Voxel* OccupantAt(Vec3i point) const;
+  std::vector<Voxel> All() const;
+  std::vector<Voxel> Overlapping(const Aabb& box) const;
+
+  const EditGrid& Grid() const { return grid_; }
+  std::vector<WorldChange> DrainChanges();
+
+ private:
+  bool OverlapsAny(const Aabb& box, VoxelId ignore = 0) const;
+
+  VoxelId next_id_ = 1;
+  EditGrid grid_{};
+  std::unordered_map<VoxelId, Voxel> voxels_;
+  std::vector<WorldChange> changes_;
+};
+
+}  // namespace glfw_learn::domain

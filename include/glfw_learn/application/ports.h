@@ -1,0 +1,74 @@
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+#include "glfw_learn/domain/types.h"
+#include "glfw_learn/domain/world.h"
+
+namespace glfw_learn::application {
+
+struct SectionId {
+  int x = 0;
+  int y = 0;
+  int z = 0;
+
+  bool operator==(const SectionId& other) const {
+    return x == other.x && y == other.y && z == other.z;
+  }
+};
+
+struct MeshVertex {
+  float x = 0;
+  float y = 0;
+  float z = 0;
+  float r = 1;
+  float g = 1;
+  float b = 1;
+};
+
+struct SectionMesh {
+  std::vector<MeshVertex> vertices;
+  std::vector<std::uint32_t> indices;
+};
+
+struct Mat4 {
+  float m[16]{};
+};
+
+class IWorldStore {
+ public:
+  virtual ~IWorldStore() = default;
+  virtual domain::World& GetWorld() = 0;
+  virtual const domain::World& GetWorld() const = 0;
+  virtual std::vector<domain::WorldChange> DrainChanges() = 0;
+};
+
+class ISectionIndex {
+ public:
+  virtual ~ISectionIndex() = default;
+  virtual std::vector<SectionId> DirtySections(
+      const std::vector<domain::WorldChange>& changes) const = 0;
+  virtual domain::Aabb SnapshotBounds(SectionId id) const = 0;
+};
+
+class IMesher {
+ public:
+  virtual ~IMesher() = default;
+  virtual SectionMesh Build(SectionId id,
+                            const std::vector<domain::Voxel>& snapshot) const = 0;
+};
+
+class IGpuCache {
+ public:
+  virtual ~IGpuCache() = default;
+  virtual void Upload(SectionId id, const SectionMesh& mesh) = 0;
+};
+
+class IRenderer {
+ public:
+  virtual ~IRenderer() = default;
+  virtual void Draw(const Mat4& view_projection) = 0;
+};
+
+}  // namespace glfw_learn::application
