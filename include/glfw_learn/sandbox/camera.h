@@ -14,6 +14,7 @@ class Camera {
   application::Mat4 ViewProjection() const;
   void Position(float& x, float& y, float& z) const;
   void Forward(float& x, float& y, float& z) const;
+  void Right(float& x, float& y, float& z) const;
 
  private:
   void Rebuild();

@@ -7,6 +7,7 @@
 #include "glfw_learn/application/usecases.h"
 #include "glfw_learn/domain/world.h"
 #include "glfw_learn/sandbox/camera.h"
+#include "glfw_learn/sandbox/push_direction.h"
 
 namespace glfw_learn::sandbox {
 namespace {
@@ -109,9 +110,33 @@ void RunSession(application::IWorldStore& store,
     const std::optional<domain::VoxelId> looked =
         PickVoxel(store.GetWorld(), camera);
     const int step = domain::kGridStep;
-    PushAimed(push, looked, input.push_x, domain::Vec3i{input.push_x * step, 0, 0});
+    PushAimed(push, looked, input.push_x,
+              domain::Vec3i{input.push_x * step, 0, 0});
     PushAimed(push, looked, input.push_y, domain::Vec3i{0, input.push_y * step, 0});
-    PushAimed(push, looked, input.push_z, domain::Vec3i{0, 0, input.push_z * step});
+    PushAimed(push, looked, input.push_z,
+              domain::Vec3i{0, 0, input.push_z * step});
+    if (looked.has_value() && input.push_forward != 0) {
+      float fx = 0;
+      float fy = 0;
+      float fz = 0;
+      camera.Forward(fx, fy, fz);
+      domain::Vec3i delta = HorizontalGridStep(fx, fz, step);
+      if (input.push_forward < 0) {
+        delta = domain::Vec3i{-delta.x, -delta.y, -delta.z};
+      }
+      push.Execute(*looked, delta);
+    }
+    if (looked.has_value() && input.push_strafe != 0) {
+      float rx = 0;
+      float ry = 0;
+      float rz = 0;
+      camera.Right(rx, ry, rz);
+      domain::Vec3i delta = HorizontalGridStep(rx, rz, step);
+      if (input.push_strafe < 0) {
+        delta = domain::Vec3i{-delta.x, -delta.y, -delta.z};
+      }
+      push.Execute(*looked, delta);
+    }
 
     physics_accum += delta_time;
     while (physics_accum >= kPhysicsStepSeconds) {

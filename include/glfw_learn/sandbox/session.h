@@ -16,6 +16,8 @@ struct FrameInput {
   int push_x = 0;
   int push_y = 0;
   int push_z = 0;
+  int push_forward = 0;
+  int push_strafe = 0;
 };
 
 class ISessionHost {

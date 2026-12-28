@@ -62,6 +62,12 @@ void Camera::Forward(float& x, float& y, float& z) const {
   z = forward_[2];
 }
 
+void Camera::Right(float& x, float& y, float& z) const {
+  x = right_[0];
+  y = right_[1];
+  z = right_[2];
+}
+
 void Camera::Rebuild() {
   const glm::vec3 position(position_[0], position_[1], position_[2]);
   const glm::vec3 forward(forward_[0], forward_[1], forward_[2]);
