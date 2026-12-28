@@ -336,6 +336,13 @@ int main() {
     }
   }
   Expect(push_buttons == 6, "aiming shows six push buttons");
+  int impact_buttons = 0;
+  for (const application::HudRect& rect : touch.Hud()) {
+    if (rect.b > 0.7f && rect.r > 0.4f && rect.g < 0.3f) {
+      ++impact_buttons;
+    }
+  }
+  Expect(impact_buttons == 3, "aiming shows three impact buttons");
   touch.Pointer(push_press);
   const adapters::TouchSample pushed = touch.Consume();
   Expect(pushed.push_forward == 1, "forward button pushes away from the camera");
@@ -475,6 +482,94 @@ int main() {
   Expect(stored_shards.has_value() &&
              merge_use.Execute(stored_shards->front()).has_value(),
          "merge use case restores the voxel");
+
+  Expect(domain::LevelFromSize(2) == 1, "size 2 is level 1");
+  Expect(domain::LevelFromSize(8) == 3, "size 8 is level 3");
+
+  domain::World struck;
+  const auto target = struck.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  Expect(target.has_value() && struck.Impact(*target, 0) == 0,
+         "zero force does not split");
+  Expect(struck.All().size() == 1, "weak force leaves the voxel whole");
+  Expect(target.has_value() && struck.Impact(*target, 1) == 1,
+         "force 1 splits one level");
+  Expect(struck.All().size() == 8, "force 1 leaves eight children");
+  bool level_two = true;
+  for (const domain::Voxel& voxel : struck.All()) {
+    level_two = level_two && domain::LevelFromSize(voxel.size) == 2;
+  }
+  Expect(level_two, "force 1 raises the split level to 2");
+
+  domain::World harder;
+  const auto hard_target = harder.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  Expect(hard_target.has_value() && harder.Impact(*hard_target, 2) == 2,
+         "force 2 splits two levels");
+  Expect(harder.All().size() == 64, "force 2 leaves sixty-four children");
+  bool level_three = true;
+  for (const domain::Voxel& voxel : harder.All()) {
+    level_three = level_three && domain::LevelFromSize(voxel.size) == 3;
+  }
+  Expect(level_three, "force 2 raises the split level to 3");
+
+  domain::World capped;
+  const auto capped_target = capped.AddVoxel(domain::Vec3i{0, 0, 0}, 11, {});
+  Expect(capped_target.has_value() && capped.Impact(*capped_target, 3) == 1,
+         "impact stops at the finest voxel");
+  Expect(capped.All().size() == 8, "a nearly finest voxel splits only once");
+
+  adapters::MemoryWorldStore impact_store;
+  application::ImpactVoxel impact_use(impact_store);
+  const auto impact_target =
+      impact_store.GetWorld().AddVoxel(domain::Vec3i{0, 0, 0}, 2, {});
+  Expect(impact_target.has_value() && impact_use.Execute(*impact_target, 1) == 1,
+         "impact use case splits by force");
+
+  domain::World tiny_push;
+  const auto tiny_a = tiny_push.AddVoxel(domain::Vec3i{0, 0, 0}, 12, {});
+  const auto tiny_b = tiny_push.AddVoxel(domain::Vec3i{1, 0, 0}, 12, {});
+  Expect(tiny_a.has_value() && tiny_b.has_value(), "level-12 neighbors are created");
+  Expect(tiny_push.Push(*tiny_a, domain::Vec3i{domain::kGridStep, 0, 0}),
+         "level-12 push moves a blocked neighbor");
+  Expect(tiny_push.Find(*tiny_a)->origin.x == 1 &&
+             tiny_push.Find(*tiny_b)->origin.x == 2,
+         "level-12 push advances exactly one grid cell");
+
+  domain::World budget;
+  const auto budget_root = budget.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  Expect(budget_root.has_value() && budget.Impact(*budget_root, 4) == 4,
+         "force 4 still fits under the voxel cap");
+  Expect(budget.All().size() == 4096, "force 4 creates 4096 fragments");
+  bool split_more = true;
+  while (split_more) {
+    split_more = false;
+    for (const domain::Voxel& voxel : budget.All()) {
+      if (budget.Split(voxel.id).has_value()) {
+        split_more = true;
+        break;
+      }
+    }
+  }
+  Expect(budget.All().size() <= static_cast<std::size_t>(domain::kMaxVoxelCount),
+         "split refuses to exceed the voxel cap");
+  Expect(budget.All().size() + 7 > static_cast<std::size_t>(domain::kMaxVoxelCount),
+         "the voxel cap stops the next split");
+
+  const float impact_x =
+      (adapters::TouchMetrics::kImpactX + adapters::TouchMetrics::kImpactW * 0.5f) *
+      1000.0f;
+  const float impact_y =
+      (adapters::TouchMetrics::kImpact2Y + adapters::TouchMetrics::kImpactH * 0.5f) *
+      500.0f;
+  touch.SetAiming(true);
+  adapters::PointerEvent impact_press;
+  impact_press.id = 5;
+  impact_press.phase = adapters::PointerPhase::Down;
+  impact_press.x = impact_x;
+  impact_press.y = impact_y;
+  touch.Pointer(impact_press);
+  Expect(touch.Consume().impact_force == 2, "middle impact button strikes with force 2");
+  touch.Pointer(adapters::PointerEvent{5, adapters::PointerPhase::Up, impact_x, impact_y});
+  Expect(touch.Consume().impact_force == 0, "released impact button stops striking");
 
   const domain::Vec3i look_neg_z =
       sandbox::HorizontalGridStep(0.0f, -1.0f, domain::kGridStep);

@@ -24,6 +24,7 @@ struct TouchSample {
   int push_forward = 0;
   int push_strafe = 0;
   int push_y = 0;
+  int impact_force = 0;
 };
 
 struct TouchMetrics {
@@ -45,6 +46,12 @@ struct TouchMetrics {
   static constexpr float kPushUpX = 0.44f;
   static constexpr float kPushUpY = 0.58f;
   static constexpr float kPushDownY = 0.76f;
+  static constexpr float kImpactX = 0.30f;
+  static constexpr float kImpactW = 0.08f;
+  static constexpr float kImpactH = 0.10f;
+  static constexpr float kImpact1Y = 0.58f;
+  static constexpr float kImpact2Y = 0.70f;
+  static constexpr float kImpact3Y = 0.82f;
 };
 
 class TouchControls {
@@ -67,7 +74,10 @@ class TouchControls {
     PushForward,
     PushBack,
     PushUp,
-    PushDown
+    PushDown,
+    Impact1,
+    Impact2,
+    Impact3
   };
 
   struct Button {

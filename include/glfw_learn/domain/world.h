@@ -2,6 +2,7 @@
 
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "glfw_learn/domain/types.h"
@@ -18,6 +19,7 @@ class World {
   int StepGravity();
   std::optional<std::vector<VoxelId>> Split(VoxelId id);
   std::optional<VoxelId> Merge(VoxelId id);
+  int Impact(VoxelId id, int force);
 
   const Voxel* Find(VoxelId id) const;
   const Voxel* OccupantAt(Vec3i point) const;
@@ -31,10 +33,14 @@ class World {
   bool OverlapsAny(const Aabb& box, VoxelId ignore = 0) const;
   const Voxel* FindExact(Vec3i origin, int size) const;
   VoxelId Insert(Voxel voxel);
+  void IndexInsert(VoxelId id, const Aabb& box);
+  void IndexErase(VoxelId id, const Aabb& box);
+  void CollectOverlapping(const Aabb& box, std::vector<VoxelId>& ids) const;
 
   VoxelId next_id_ = 1;
   EditGrid grid_{};
   std::unordered_map<VoxelId, Voxel> voxels_;
+  std::unordered_map<std::uint64_t, std::vector<VoxelId>> buckets_;
   std::vector<WorldChange> changes_;
 };
 

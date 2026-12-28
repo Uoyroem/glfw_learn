@@ -121,6 +121,13 @@ TouchSample TouchControls::Consume() {
   } else if (Find(Control::PushDown) != nullptr) {
     sample.push_y = -1;
   }
+  if (Find(Control::Impact3) != nullptr) {
+    sample.impact_force = 3;
+  } else if (Find(Control::Impact2) != nullptr) {
+    sample.impact_force = 2;
+  } else if (Find(Control::Impact1) != nullptr) {
+    sample.impact_force = 1;
+  }
   return sample;
 }
 
@@ -136,9 +143,18 @@ std::vector<application::HudRect> TouchControls::Hud() const {
   for (const Button& button : buttons_) {
     const bool fly = button.control == Control::FlyUp ||
                      button.control == Control::FlyDown;
+    const bool impact = button.control == Control::Impact1 ||
+                        button.control == Control::Impact2 ||
+                        button.control == Control::Impact3;
     if (fly) {
       rects.push_back(ToHud(button.x, button.y, button.w, button.h, 0.35f, 0.62f,
                             0.95f, 0.80f));
+    } else if (impact) {
+      const float heat = button.control == Control::Impact1   ? 0.45f
+                         : button.control == Control::Impact2 ? 0.62f
+                                                              : 0.82f;
+      rects.push_back(ToHud(button.x, button.y, button.w, button.h, heat, 0.22f,
+                            0.78f, 0.90f));
     } else {
       rects.push_back(ToHud(button.x, button.y, button.w, button.h, 0.95f, 0.50f,
                             0.22f, 0.88f));
@@ -172,7 +188,9 @@ std::vector<application::HudRect> TouchControls::Hud() const {
 bool TouchControls::IsPush(Control control) {
   return control == Control::PushLeft || control == Control::PushRight ||
          control == Control::PushForward || control == Control::PushBack ||
-         control == Control::PushUp || control == Control::PushDown;
+         control == Control::PushUp || control == Control::PushDown ||
+         control == Control::Impact1 || control == Control::Impact2 ||
+         control == Control::Impact3;
 }
 
 void TouchControls::Layout() {
@@ -205,6 +223,12 @@ void TouchControls::Layout() {
       TouchMetrics::kPushW, TouchMetrics::kPushH);
   add(Control::PushDown, TouchMetrics::kPushUpX, TouchMetrics::kPushDownY,
       TouchMetrics::kPushW, TouchMetrics::kPushH);
+  add(Control::Impact1, TouchMetrics::kImpactX, TouchMetrics::kImpact1Y,
+      TouchMetrics::kImpactW, TouchMetrics::kImpactH);
+  add(Control::Impact2, TouchMetrics::kImpactX, TouchMetrics::kImpact2Y,
+      TouchMetrics::kImpactW, TouchMetrics::kImpactH);
+  add(Control::Impact3, TouchMetrics::kImpactX, TouchMetrics::kImpact3Y,
+      TouchMetrics::kImpactW, TouchMetrics::kImpactH);
 }
 
 TouchControls::Control TouchControls::Hit(float x, float y) const {

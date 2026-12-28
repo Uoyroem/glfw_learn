@@ -13,6 +13,15 @@ inline constexpr int kMaxVoxelSize = 4096;
 inline constexpr int kGridResolution = kMaxVoxelSize;
 // One unit of the 4096 grid. Small steps make movement look smooth.
 inline constexpr int kGridStep = 1;
+// One force unit splits the hit voxel one level deeper. The cap keeps one
+// strike from exploding into an unbounded fragment count.
+inline constexpr int kMaxImpactForce = 4;
+// Hard cap so repeated strikes cannot fill a level-1 cube with billions of
+// level-12 fragments. One force-4 strike makes 4096 voxels and still fits.
+inline constexpr int kMaxVoxelCount = 8192;
+// Spatial hash cell for overlap queries. Large enough that a size-2 voxel
+// covers only a few cells.
+inline constexpr int kOverlapCell = 512;
 
 struct Vec3i {
   int x = 0;
@@ -82,6 +91,18 @@ inline int SizeCodeFromLevel(int level) {
   }
   const int size = 1 << level;
   return IsPowerOfTwoSize(size) ? size : 0;
+}
+
+inline int LevelFromSize(int size) {
+  if (!IsPowerOfTwoSize(size)) {
+    return 0;
+  }
+  int level = 0;
+  while (size > 1) {
+    size >>= 1;
+    ++level;
+  }
+  return level;
 }
 
 inline int VoxelExtent(int size) {
