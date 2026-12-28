@@ -2,6 +2,11 @@
 
 project(glfw_learn LANGUAGES C CXX)
 
+if(ANDROID)
+  add_subdirectory(src)
+  return()
+endif()
+
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${glfw_learn_BINARY_DIR}/bin")
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

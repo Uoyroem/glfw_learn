@@ -20,7 +20,7 @@ class GlSectionCache final : public application::IGpuCache,
 
   void Upload(application::SectionId id,
               const application::SectionMesh& mesh) override;
-  void BeginFrame() override;
+  bool BeginFrame() override;
   void Draw(const application::Mat4& view_projection) override;
   void EndFrame() override;
 

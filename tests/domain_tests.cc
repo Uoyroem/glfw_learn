@@ -2,6 +2,7 @@
 #include <iostream>
 
 #include "glfw_learn/adapters/mesh/naive_mesher.h"
+#include "glfw_learn/adapters/platform/touch_controls.h"
 #include "glfw_learn/adapters/sections/section_index.h"
 #include "glfw_learn/application/usecases.h"
 #include "glfw_learn/adapters/memory/memory_world_store.h"
@@ -178,6 +179,91 @@ int main() {
   const auto top = stacked.AddVoxel(domain::Vec3i{0, 2, 0}, 2, {});
   Expect(stacked.StepGravity() == 0, "supported voxel does not fall");
   Expect(stacked.Find(*top)->origin.y == 2, "supported voxel keeps its height");
+
+  adapters::TouchControls touch;
+  touch.Resize(1000.0f, 500.0f);
+  const float radius =
+      adapters::TouchMetrics::kStickRadius * 500.0f;
+  adapters::PointerEvent stick_down;
+  stick_down.id = 1;
+  stick_down.phase = adapters::PointerPhase::Down;
+  stick_down.x = 120.0f;
+  stick_down.y = 300.0f;
+  touch.Pointer(stick_down);
+  adapters::PointerEvent stick_move = stick_down;
+  stick_move.phase = adapters::PointerPhase::Move;
+  stick_move.x = 120.0f + radius;
+  touch.Pointer(stick_move);
+  const adapters::TouchSample stick_sample = touch.Consume();
+  Expect(stick_sample.move_x > 0.95f, "stick right moves along +X");
+  Expect(stick_sample.move_z > -0.05f && stick_sample.move_z < 0.05f,
+         "horizontal stick does not move forward");
+  adapters::PointerEvent stick_up = stick_down;
+  stick_up.phase = adapters::PointerPhase::Up;
+  touch.Pointer(stick_up);
+  Expect(touch.Consume().move_x == 0.0f, "released stick stops movement");
+
+  adapters::PointerEvent look_down;
+  look_down.id = 2;
+  look_down.phase = adapters::PointerPhase::Down;
+  look_down.x = 700.0f;
+  look_down.y = 200.0f;
+  touch.Pointer(look_down);
+  adapters::PointerEvent look_move = look_down;
+  look_move.phase = adapters::PointerPhase::Move;
+  look_move.x = 740.0f;
+  look_move.y = 180.0f;
+  touch.Pointer(look_move);
+  const adapters::TouchSample look_sample = touch.Consume();
+  Expect(look_sample.look_dx == 40.0f, "right-side drag yaws the view");
+  Expect(look_sample.look_dy == 20.0f, "upward drag pitches the view");
+  Expect(look_sample.push_z == 0, "look drag does not push");
+
+  const float fly_x =
+      (adapters::TouchMetrics::kFlyUpX + adapters::TouchMetrics::kFlyW * 0.5f) *
+      1000.0f;
+  const float fly_y =
+      (adapters::TouchMetrics::kFlyUpY + adapters::TouchMetrics::kFlyH * 0.5f) *
+      500.0f;
+  adapters::PointerEvent fly_down;
+  fly_down.id = 3;
+  fly_down.phase = adapters::PointerPhase::Down;
+  fly_down.x = fly_x;
+  fly_down.y = fly_y;
+  touch.Pointer(fly_down);
+  Expect(touch.Consume().move_y == 1.0f, "fly-up button raises the camera");
+  adapters::PointerEvent fly_up = fly_down;
+  fly_up.phase = adapters::PointerPhase::Up;
+  touch.Pointer(fly_up);
+  Expect(touch.Consume().move_y == 0.0f, "released fly button stops climbing");
+
+  const float push_x = (adapters::TouchMetrics::kPushCenterX +
+                        adapters::TouchMetrics::kPushW * 0.5f) *
+                       1000.0f;
+  const float push_y = (adapters::TouchMetrics::kPushForwardY +
+                        adapters::TouchMetrics::kPushH * 0.5f) *
+                       500.0f;
+  adapters::PointerEvent push_press;
+  push_press.id = 4;
+  push_press.phase = adapters::PointerPhase::Down;
+  push_press.x = push_x;
+  push_press.y = push_y;
+  touch.Pointer(push_press);
+  Expect(touch.Consume().push_z == 0, "push pad is hidden until a voxel is aimed");
+  touch.Pointer(adapters::PointerEvent{4, adapters::PointerPhase::Up, push_x, push_y});
+
+  touch.SetAiming(true);
+  int push_buttons = 0;
+  for (const application::HudRect& rect : touch.Hud()) {
+    if (rect.r > 0.9f && rect.g < 0.6f && rect.b < 0.4f) {
+      ++push_buttons;
+    }
+  }
+  Expect(push_buttons == 6, "aiming shows six push buttons");
+  touch.Pointer(push_press);
+  const adapters::TouchSample pushed = touch.Consume();
+  Expect(pushed.push_z == -1, "forward button pushes one grid step");
+  Expect(touch.Consume().push_z == 0, "push button does not repeat");
 
   if (failures != 0) {
     std::cerr << failures << " checks failed\n";

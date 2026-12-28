@@ -4,10 +4,8 @@
 #include <unordered_map>
 #include <vector>
 
-#define GLFW_INCLUDE_VULKAN
-#include <GLFW/glfw3.h>
-
 #include "glfw_learn/adapters/platform/resource_loader.h"
+#include "glfw_learn/adapters/render/vulkan_surface.h"
 #include "glfw_learn/application/ports.h"
 
 namespace glfw_learn::adapters {
@@ -15,7 +13,7 @@ namespace glfw_learn::adapters {
 class VulkanSectionCache final : public application::IGpuCache,
                                  public application::IRenderer {
  public:
-  VulkanSectionCache(GLFWwindow* window, const ResourceLoader& resources);
+  VulkanSectionCache(const IVulkanSurface& surface, const ResourceLoader& resources);
   ~VulkanSectionCache() override;
 
   VulkanSectionCache(const VulkanSectionCache&) = delete;
@@ -23,8 +21,9 @@ class VulkanSectionCache final : public application::IGpuCache,
 
   void Upload(application::SectionId id,
               const application::SectionMesh& mesh) override;
-  void BeginFrame() override;
+  bool BeginFrame() override;
   void Draw(const application::Mat4& view_projection) override;
+  void DrawOverlay(const std::vector<application::HudRect>& rects) override;
   void EndFrame() override;
 
  private:
@@ -51,11 +50,14 @@ class VulkanSectionCache final : public application::IGpuCache,
   void CreateSurface();
   void PickPhysicalDevice();
   void CreateDevice();
-  void CreateSwapchain();
+  bool CreateSwapchain();
+  bool RecreateSwapchain();
+  void NoteSurfaceResult(VkResult result);
   void CreateRenderPass();
   void CreateDepthResources();
   void CreateFramebuffers();
   void CreatePipeline();
+  void CreateHudPipeline();
   void CreateCommands();
   void CreateSync();
   void DestroySwapchain();
@@ -67,7 +69,7 @@ class VulkanSectionCache final : public application::IGpuCache,
   VkShaderModule LoadShader(const std::filesystem::path& relative) const;
   VkFormat FindDepthFormat() const;
 
-  GLFWwindow* window_ = nullptr;
+  const IVulkanSurface* window_surface_ = nullptr;
   const ResourceLoader* resources_ = nullptr;
 
   VkInstance instance_ = VK_NULL_HANDLE;
@@ -94,6 +96,9 @@ class VulkanSectionCache final : public application::IGpuCache,
   VkRenderPass render_pass_ = VK_NULL_HANDLE;
   VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
   VkPipeline pipeline_ = VK_NULL_HANDLE;
+  VkPipelineLayout hud_layout_ = VK_NULL_HANDLE;
+  VkPipeline hud_pipeline_ = VK_NULL_HANDLE;
+  Buffer overlay_vertices_;
   VkCommandPool command_pool_ = VK_NULL_HANDLE;
   VkCommandBuffer command_buffer_ = VK_NULL_HANDLE;
   VkSemaphore image_available_ = VK_NULL_HANDLE;
@@ -101,6 +106,10 @@ class VulkanSectionCache final : public application::IGpuCache,
   VkFence in_flight_ = VK_NULL_HANDLE;
 
   std::uint32_t image_index_ = 0;
+  bool maintenance1_ = false;
+  bool swapchain_dirty_ = false;
+  bool frame_open_ = false;
+  bool suboptimal_ignored_ = false;
   std::unordered_map<application::SectionId, GpuSection, SectionIdHash> sections_;
 };
 

@@ -14,6 +14,12 @@ Camera::Camera(float aspect, float speed, float sensitivity)
   Update(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
 }
 
+void Camera::SetAspect(float aspect) {
+  if (aspect > 0.0f) {
+    aspect_ = aspect;
+  }
+}
+
 void Camera::Update(float delta_time, float move_x, float move_y, float move_z,
                     float mouse_dx, float mouse_dy) {
   yaw_ += mouse_dx * sensitivity_;
