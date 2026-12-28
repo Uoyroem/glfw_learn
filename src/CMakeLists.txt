@@ -13,12 +13,40 @@ add_library(glfw_learn_adapters
   adapters/platform/resource_loader.cc
   adapters/platform/glfw_window.cc
   adapters/render/gl_section_cache.cc)
+target_compile_definitions(glfw_learn_adapters PUBLIC GLFW_LEARN_HAS_OPENGL)
 target_link_libraries(glfw_learn_adapters PUBLIC
   glfw_learn_application
   glm
   glad
   glfw
   OpenGL::GL)
+
+if(Vulkan_FOUND AND GLSLANG_VALIDATOR)
+  target_sources(glfw_learn_adapters PRIVATE
+    adapters/render/vulkan_section_cache.cc)
+  target_compile_definitions(glfw_learn_adapters PUBLIC GLFW_LEARN_HAS_VULKAN)
+  target_link_libraries(glfw_learn_adapters PUBLIC Vulkan::Vulkan)
+
+  set(GLFW_LEARN_SPV_DIR "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/resources/shaders")
+  add_custom_command(
+    OUTPUT
+      "${GLFW_LEARN_SPV_DIR}/voxel.vert.spv"
+      "${GLFW_LEARN_SPV_DIR}/voxel.frag.spv"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${GLFW_LEARN_SPV_DIR}"
+    COMMAND ${GLSLANG_VALIDATOR} -V
+            "${CMAKE_SOURCE_DIR}/resources/shaders/vulkan/voxel.vert"
+            -o "${GLFW_LEARN_SPV_DIR}/voxel.vert.spv"
+    COMMAND ${GLSLANG_VALIDATOR} -V
+            "${CMAKE_SOURCE_DIR}/resources/shaders/vulkan/voxel.frag"
+            -o "${GLFW_LEARN_SPV_DIR}/voxel.frag.spv"
+    DEPENDS
+      "${CMAKE_SOURCE_DIR}/resources/shaders/vulkan/voxel.vert"
+      "${CMAKE_SOURCE_DIR}/resources/shaders/vulkan/voxel.frag"
+    COMMENT "Compile Vulkan voxel shaders")
+  add_custom_target(glfw_learn_vulkan_shaders DEPENDS
+    "${GLFW_LEARN_SPV_DIR}/voxel.vert.spv"
+    "${GLFW_LEARN_SPV_DIR}/voxel.frag.spv")
+endif()
 
 add_executable(glfw_learn
   sandbox/main.cc
@@ -31,3 +59,15 @@ add_custom_command(
   COMMAND ${CMAKE_COMMAND} -E copy_directory
           "${CMAKE_SOURCE_DIR}/resources"
           "$<TARGET_FILE_DIR:glfw_learn>/resources")
+
+if(TARGET glfw_learn_vulkan_shaders)
+  add_dependencies(glfw_learn glfw_learn_vulkan_shaders)
+  add_custom_command(
+    TARGET glfw_learn POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/resources/shaders/voxel.vert.spv"
+            "$<TARGET_FILE_DIR:glfw_learn>/resources/shaders/voxel.vert.spv"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/resources/shaders/voxel.frag.spv"
+            "$<TARGET_FILE_DIR:glfw_learn>/resources/shaders/voxel.frag.spv")
+endif()

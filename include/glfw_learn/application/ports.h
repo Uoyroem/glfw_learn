@@ -68,7 +68,9 @@ class IGpuCache {
 class IRenderer {
  public:
   virtual ~IRenderer() = default;
+  virtual void BeginFrame() = 0;
   virtual void Draw(const Mat4& view_projection) = 0;
+  virtual void EndFrame() = 0;
 };
 
 }  // namespace glfw_learn::application

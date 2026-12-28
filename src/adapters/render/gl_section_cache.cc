@@ -1,6 +1,8 @@
 #include "glfw_learn/adapters/render/gl_section_cache.h"
 
 #include <glad/gl.h>
+#define GLFW_INCLUDE_NONE
+#include <GLFW/glfw3.h>
 
 #include <iostream>
 #include <stdexcept>
@@ -43,7 +45,8 @@ unsigned int LinkProgram(unsigned int vert, unsigned int frag) {
 
 }  // namespace
 
-GlSectionCache::GlSectionCache(const ResourceLoader& resources) {
+GlSectionCache::GlSectionCache(GLFWwindow* window, const ResourceLoader& resources)
+    : window_(window) {
   const unsigned int vert =
       CompileShader(GL_VERTEX_SHADER, resources.LoadText("shaders/voxel.vert"));
   const unsigned int frag = CompileShader(
@@ -93,6 +96,10 @@ void GlSectionCache::Upload(application::SectionId id,
   section.index_count = static_cast<int>(mesh.indices.size());
 }
 
+void GlSectionCache::BeginFrame() {
+  glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+}
+
 void GlSectionCache::Draw(const application::Mat4& view_projection) {
   glUseProgram(program_);
   const int location = glGetUniformLocation(program_, "vp");
@@ -108,6 +115,10 @@ void GlSectionCache::Draw(const application::Mat4& view_projection) {
 
   glBindVertexArray(0);
   glUseProgram(0);
+}
+
+void GlSectionCache::EndFrame() {
+  glfwSwapBuffers(window_);
 }
 
 void GlSectionCache::Destroy(GpuSection& section) {

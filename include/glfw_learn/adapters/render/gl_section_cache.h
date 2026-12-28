@@ -5,12 +5,14 @@
 #include "glfw_learn/adapters/platform/resource_loader.h"
 #include "glfw_learn/application/ports.h"
 
+struct GLFWwindow;
+
 namespace glfw_learn::adapters {
 
 class GlSectionCache final : public application::IGpuCache,
                              public application::IRenderer {
  public:
-  explicit GlSectionCache(const ResourceLoader& resources);
+  GlSectionCache(GLFWwindow* window, const ResourceLoader& resources);
   ~GlSectionCache() override;
 
   GlSectionCache(const GlSectionCache&) = delete;
@@ -18,7 +20,9 @@ class GlSectionCache final : public application::IGpuCache,
 
   void Upload(application::SectionId id,
               const application::SectionMesh& mesh) override;
+  void BeginFrame() override;
   void Draw(const application::Mat4& view_projection) override;
+  void EndFrame() override;
 
  private:
   struct GpuSection {
@@ -38,6 +42,7 @@ class GlSectionCache final : public application::IGpuCache,
 
   void Destroy(GpuSection& section);
 
+  GLFWwindow* window_ = nullptr;
   unsigned int program_ = 0;
   std::unordered_map<application::SectionId, GpuSection, SectionIdHash> sections_;
 };

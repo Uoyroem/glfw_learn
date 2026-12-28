@@ -1,29 +1,61 @@
 #include "glfw_learn/sandbox/app.h"
 
-#include <glad/gl.h>
-#define GLFW_INCLUDE_NONE
-#include <GLFW/glfw3.h>
+#include <memory>
+#include <stdexcept>
 
 #include "glfw_learn/adapters/memory/memory_world_store.h"
 #include "glfw_learn/adapters/mesh/naive_mesher.h"
-#include "glfw_learn/adapters/platform/glfw_window.h"
 #include "glfw_learn/adapters/platform/resource_loader.h"
 #include "glfw_learn/adapters/render/gl_section_cache.h"
 #include "glfw_learn/adapters/sections/section_index.h"
 #include "glfw_learn/application/usecases.h"
 #include "glfw_learn/sandbox/camera.h"
 
+#if defined(GLFW_LEARN_HAS_VULKAN)
+#include "glfw_learn/adapters/render/vulkan_section_cache.h"
+#endif
+
 namespace glfw_learn::sandbox {
 
-App::App(std::filesystem::path resources) : resources_(std::move(resources)) {}
+App::App(std::filesystem::path resources, adapters::GraphicsApi api)
+    : resources_(std::move(resources)), api_(api) {}
 
 void App::Run() {
-  adapters::GlfwWindow window("glfw_learn", 1280, 720);
+  adapters::GlfwWindow window("glfw_learn", 1280, 720, api_);
   adapters::ResourceLoader resources(resources_);
   adapters::MemoryWorldStore store;
   adapters::SectionIndex sections;
   adapters::NaiveMesher mesher;
-  adapters::GlSectionCache gpu(resources);
+
+  std::unique_ptr<application::IGpuCache> gpu_cache;
+  application::IRenderer* renderer = nullptr;
+  std::unique_ptr<adapters::GlSectionCache> gl_gpu;
+#if defined(GLFW_LEARN_HAS_VULKAN)
+  std::unique_ptr<adapters::VulkanSectionCache> vk_gpu;
+#endif
+
+  if (api_ == adapters::GraphicsApi::Vulkan) {
+#if defined(GLFW_LEARN_HAS_VULKAN)
+    vk_gpu = std::make_unique<adapters::VulkanSectionCache>(window.Handle(),
+                                                            resources);
+    renderer = vk_gpu.get();
+#else
+    throw std::runtime_error("Vulkan adapter was not built");
+#endif
+  } else {
+    gl_gpu = std::make_unique<adapters::GlSectionCache>(window.Handle(),
+                                                        resources);
+    renderer = gl_gpu.get();
+  }
+
+  application::IGpuCache& gpu =
+      api_ == adapters::GraphicsApi::Vulkan
+#if defined(GLFW_LEARN_HAS_VULKAN)
+          ? static_cast<application::IGpuCache&>(*vk_gpu)
+#else
+          ? static_cast<application::IGpuCache&>(*gl_gpu)
+#endif
+          : static_cast<application::IGpuCache&>(*gl_gpu);
 
   application::CreateDemoWorld(store).Execute();
   application::SyncPresentation sync(store, sections, mesher, gpu);
@@ -72,9 +104,9 @@ void App::Run() {
 
     sync.Execute();
 
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    gpu.Draw(camera.ViewProjection());
-    window.SwapBuffers();
+    renderer->BeginFrame();
+    renderer->Draw(camera.ViewProjection());
+    renderer->EndFrame();
     window.PollEvents();
   }
 }

@@ -1,6 +1,6 @@
 # glfw_learn
 
-Учебный воксельный прототип на C++20 и OpenGL 4.2. Проект разложен по Clean Architecture: мир хранит данные, изменение данных пересобирает затронутые секции, OpenGL только рисует уже готовые меши.
+Учебный воксельный прототип на C++20. Проект разложен по Clean Architecture: мир хранит данные, изменение данных пересобирает затронутые секции, а OpenGL или Vulkan только рисуют уже готовые меши.
 
 ## Что видно при запуске
 
@@ -26,7 +26,7 @@
 Зависимости идут только внутрь:
 
 ```text
-sandbox / GLFW / OpenGL
+sandbox / GLFW / OpenGL / Vulkan
         ↓
 adapters: store, sections, mesher, GPU cache
         ↓
@@ -53,11 +53,11 @@ resources/shaders/                 шейдеры секционного меш�
   → журнал фиксирует WorldChange
   → SyncPresentation находит грязные секции 64×64×64
   → NaiveMesher собирает CPU-меш секции
-  → GlSectionCache перезаписывает GPU-буфер секции
+  → GlSectionCache или VulkanSectionCache перезаписывает GPU-буфер секции
   → кадр рисует кэш секций
 ```
 
-Домен не знает OpenGL, GLFW и размер GPU-буфера. Секция — разрез адаптера. Воксель хранит шесть граней: цвет и свет.
+Домен не знает OpenGL, Vulkan, GLFW и размер GPU-буфера. Секция — разрез адаптера. Воксель хранит шесть граней: цвет и свет. Оба GPU-адаптера реализуют одни и те же порты `IGpuCache` и `IRenderer`.
 
 ## Зависимости
 
@@ -73,7 +73,7 @@ python3 -m pip install "Jinja2>=2.7,<4.0"
 - GLAD — загрузка OpenGL;
 - GLM — математика камеры.
 
-На Linux нужны заголовки OpenGL и X11. На Windows исходные пресеты рассчитаны на MSVC и Ninja.
+На Linux нужны заголовки OpenGL и X11. Для Vulkan-адаптера нужны Vulkan SDK или `libvulkan-dev` и `glslangValidator`. На Windows исходные пресеты рассчитаны на MSVC и Ninja.
 
 ## Сборка
 
@@ -102,9 +102,10 @@ cmake --build --preset x64-release
 
 ```bash
 ./build/bin/glfw_learn
+./build/bin/glfw_learn --vulkan
 ```
 
-Шейдеры читаются из `resources/` рядом с исполняемым файлом.
+По умолчанию запускается OpenGL. Флаг `--vulkan` включает Vulkan-адаптер. Шейдеры читаются из `resources/` рядом с исполняемым файлом. Vulkan-шейдеры компилируются в SPIR-V во время сборки.
 
 ## Ограничения
 
