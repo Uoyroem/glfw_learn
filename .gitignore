@@ -1,5 +1,6 @@
 out
 build
+build-android
 .vs
 vendors
 cmake-build-debug

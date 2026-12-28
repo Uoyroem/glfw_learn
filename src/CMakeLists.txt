@@ -1,4 +1,9 @@
-﻿add_library(glfw_learn_domain
+﻿if(ANDROID)
+  include("${CMAKE_CURRENT_LIST_DIR}/android.cmake")
+  return()
+endif()
+
+add_library(glfw_learn_domain
   domain/world.cc)
 target_include_directories(glfw_learn_domain PUBLIC
   "${CMAKE_SOURCE_DIR}/include")
@@ -11,6 +16,7 @@ add_library(glfw_learn_adapters
   adapters/sections/section_index.cc
   adapters/mesh/naive_mesher.cc
   adapters/platform/resource_loader.cc
+  adapters/platform/touch_controls.cc
   adapters/platform/glfw_window.cc
   adapters/render/gl_section_cache.cc)
 target_compile_definitions(glfw_learn_adapters PUBLIC GLFW_LEARN_HAS_OPENGL)
@@ -23,7 +29,8 @@ target_link_libraries(glfw_learn_adapters PUBLIC
 
 if(Vulkan_FOUND AND GLSLANG_VALIDATOR)
   target_sources(glfw_learn_adapters PRIVATE
-    adapters/render/vulkan_section_cache.cc)
+    adapters/render/vulkan_section_cache.cc
+    adapters/render/glfw_vulkan_surface.cc)
   target_compile_definitions(glfw_learn_adapters PUBLIC GLFW_LEARN_HAS_VULKAN)
   target_link_libraries(glfw_learn_adapters PUBLIC Vulkan::Vulkan)
 
@@ -32,6 +39,8 @@ if(Vulkan_FOUND AND GLSLANG_VALIDATOR)
     OUTPUT
       "${GLFW_LEARN_SPV_DIR}/voxel.vert.spv"
       "${GLFW_LEARN_SPV_DIR}/voxel.frag.spv"
+      "${GLFW_LEARN_SPV_DIR}/hud.vert.spv"
+      "${GLFW_LEARN_SPV_DIR}/hud.frag.spv"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${GLFW_LEARN_SPV_DIR}"
     COMMAND ${GLSLANG_VALIDATOR} -V
             "${CMAKE_SOURCE_DIR}/resources/shaders/vulkan/voxel.vert"
@@ -39,19 +48,31 @@ if(Vulkan_FOUND AND GLSLANG_VALIDATOR)
     COMMAND ${GLSLANG_VALIDATOR} -V
             "${CMAKE_SOURCE_DIR}/resources/shaders/vulkan/voxel.frag"
             -o "${GLFW_LEARN_SPV_DIR}/voxel.frag.spv"
+    COMMAND ${GLSLANG_VALIDATOR} -V
+            "${CMAKE_SOURCE_DIR}/resources/shaders/vulkan/hud.vert"
+            -o "${GLFW_LEARN_SPV_DIR}/hud.vert.spv"
+    COMMAND ${GLSLANG_VALIDATOR} -V
+            "${CMAKE_SOURCE_DIR}/resources/shaders/vulkan/hud.frag"
+            -o "${GLFW_LEARN_SPV_DIR}/hud.frag.spv"
     DEPENDS
       "${CMAKE_SOURCE_DIR}/resources/shaders/vulkan/voxel.vert"
       "${CMAKE_SOURCE_DIR}/resources/shaders/vulkan/voxel.frag"
+      "${CMAKE_SOURCE_DIR}/resources/shaders/vulkan/hud.vert"
+      "${CMAKE_SOURCE_DIR}/resources/shaders/vulkan/hud.frag"
     COMMENT "Compile Vulkan voxel shaders")
   add_custom_target(glfw_learn_vulkan_shaders DEPENDS
     "${GLFW_LEARN_SPV_DIR}/voxel.vert.spv"
-    "${GLFW_LEARN_SPV_DIR}/voxel.frag.spv")
+    "${GLFW_LEARN_SPV_DIR}/voxel.frag.spv"
+    "${GLFW_LEARN_SPV_DIR}/hud.vert.spv"
+    "${GLFW_LEARN_SPV_DIR}/hud.frag.spv")
 endif()
 
 add_executable(glfw_learn
   sandbox/main.cc
   sandbox/app.cc
-  sandbox/camera.cc)
+  sandbox/camera.cc
+  sandbox/session.cc
+  sandbox/glfw_host.cc)
 target_link_libraries(glfw_learn PRIVATE glfw_learn_adapters)
 
 add_custom_command(
@@ -69,5 +90,11 @@ if(TARGET glfw_learn_vulkan_shaders)
             "$<TARGET_FILE_DIR:glfw_learn>/resources/shaders/voxel.vert.spv"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/resources/shaders/voxel.frag.spv"
-            "$<TARGET_FILE_DIR:glfw_learn>/resources/shaders/voxel.frag.spv")
+            "$<TARGET_FILE_DIR:glfw_learn>/resources/shaders/voxel.frag.spv"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/resources/shaders/hud.vert.spv"
+            "$<TARGET_FILE_DIR:glfw_learn>/resources/shaders/hud.vert.spv"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/resources/shaders/hud.frag.spv"
+            "$<TARGET_FILE_DIR:glfw_learn>/resources/shaders/hud.frag.spv")
 endif()

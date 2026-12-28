@@ -8,6 +8,7 @@ class Camera {
  public:
   Camera(float aspect, float speed, float sensitivity);
 
+  void SetAspect(float aspect);
   void Update(float delta_time, float move_x, float move_y, float move_z,
               float mouse_dx, float mouse_dy);
   application::Mat4 ViewProjection() const;

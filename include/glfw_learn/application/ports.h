@@ -36,6 +36,17 @@ struct Mat4 {
   float m[16]{};
 };
 
+struct HudRect {
+  float x = 0;
+  float y = 0;
+  float w = 0;
+  float h = 0;
+  float r = 1;
+  float g = 1;
+  float b = 1;
+  float a = 1;
+};
+
 class IWorldStore {
  public:
   virtual ~IWorldStore() = default;
@@ -70,6 +81,7 @@ class IRenderer {
   virtual ~IRenderer() = default;
   virtual void BeginFrame() = 0;
   virtual void Draw(const Mat4& view_projection) = 0;
+  virtual void DrawOverlay(const std::vector<HudRect>& rects) { (void)rects; }
   virtual void EndFrame() = 0;
 };
 

@@ -1,0 +1,132 @@
+#include "glfw_learn/sandbox/session.h"
+
+#include <algorithm>
+#include <cmath>
+#include <optional>
+
+#include "glfw_learn/application/usecases.h"
+#include "glfw_learn/domain/world.h"
+#include "glfw_learn/sandbox/camera.h"
+
+namespace glfw_learn::sandbox {
+namespace {
+
+constexpr float kPhysicsStepSeconds = 0.08f;
+constexpr float kPickDistance = 80.0f;
+constexpr float kPickStride = 0.2f;
+
+std::optional<domain::VoxelId> PickVoxel(const domain::World& world,
+                                         const Camera& camera) {
+  float px = 0;
+  float py = 0;
+  float pz = 0;
+  float fx = 0;
+  float fy = 0;
+  float fz = 0;
+  camera.Position(px, py, pz);
+  camera.Forward(fx, fy, fz);
+
+  for (float t = 0.0f; t <= kPickDistance; t += kPickStride) {
+    const domain::Vec3i cell{static_cast<int>(std::floor(px + fx * t)),
+                             static_cast<int>(std::floor(py + fy * t)),
+                             static_cast<int>(std::floor(pz + fz * t))};
+    if (const domain::Voxel* voxel = world.OccupantAt(cell)) {
+      return voxel->id;
+    }
+  }
+  return std::nullopt;
+}
+
+void PushAimed(application::PushVoxel& push, std::optional<domain::VoxelId> id,
+               int axis, domain::Vec3i delta) {
+  if (id.has_value() && axis != 0) {
+    push.Execute(*id, delta);
+  }
+}
+
+}  // namespace
+
+void RunSession(application::IWorldStore& store,
+                application::ISectionIndex& sections,
+                application::IMesher& mesher, application::IGpuCache& gpu,
+                application::IRenderer& renderer, ISessionHost& host) {
+  application::CreateDemoWorld(store).Execute();
+  application::SyncPresentation sync(store, sections, mesher, gpu);
+  application::PaintVoxelFace paint(store);
+  application::PushVoxel push(store);
+  application::StepVoxelPhysics physics(store);
+
+  const int initial_height = host.Height() > 0 ? host.Height() : 1;
+  const float aspect = static_cast<float>(std::max(host.Width(), 1)) /
+                       static_cast<float>(initial_height);
+  Camera camera(aspect, 12.0f, 0.12f);
+
+  float last_time = host.TimeSeconds();
+  bool painted = false;
+  float physics_accum = 0.0f;
+
+  while (!host.ShouldClose()) {
+    if (!host.CanDraw()) {
+      host.PollEvents();
+      last_time = host.TimeSeconds();
+      if (host.ShouldClose()) {
+        break;
+      }
+      continue;
+    }
+
+    const int width = host.Width();
+    const int height = host.Height();
+    if (width <= 0 || height <= 0) {
+      host.PollEvents();
+      last_time = host.TimeSeconds();
+      continue;
+    }
+
+    const float now = host.TimeSeconds();
+    const float delta_time = now - last_time;
+    last_time = now;
+    const FrameInput input = host.SampleInput();
+
+    camera.SetAspect(static_cast<float>(width) / static_cast<float>(height));
+    camera.Update(delta_time, input.move_x, input.move_y, input.move_z,
+                  input.look_dx, input.look_dy);
+
+    if (!painted && input.paint) {
+      domain::FaceProps props;
+      props.r = 220;
+      props.g = 40;
+      props.b = 40;
+      paint.Execute(1, domain::FaceDir::Top, props);
+      painted = true;
+    }
+
+    const std::optional<domain::VoxelId> looked =
+        PickVoxel(store.GetWorld(), camera);
+    const int step = domain::kGridStep;
+    PushAimed(push, looked, input.push_x, domain::Vec3i{input.push_x * step, 0, 0});
+    PushAimed(push, looked, input.push_y, domain::Vec3i{0, input.push_y * step, 0});
+    PushAimed(push, looked, input.push_z, domain::Vec3i{0, 0, input.push_z * step});
+
+    physics_accum += delta_time;
+    while (physics_accum >= kPhysicsStepSeconds) {
+      physics.Execute();
+      physics_accum -= kPhysicsStepSeconds;
+    }
+
+    sync.Execute();
+
+    const bool aiming = PickVoxel(store.GetWorld(), camera).has_value();
+    host.SetAiming(aiming);
+
+    renderer.BeginFrame();
+    renderer.Draw(camera.ViewProjection());
+    if (host.ShowTouchHud()) {
+      renderer.DrawOverlay(host.TouchHud());
+    }
+    renderer.EndFrame();
+    host.PollEvents();
+  }
+}
+
+}  // namespace glfw_learn::sandbox

@@ -30,9 +30,9 @@ std::vector<char> ReadBinary(const std::filesystem::path& path) {
 
 }  // namespace
 
-VulkanSectionCache::VulkanSectionCache(GLFWwindow* window,
+VulkanSectionCache::VulkanSectionCache(const IVulkanSurface& surface,
                                        const ResourceLoader& resources)
-    : window_(window), resources_(&resources) {
+    : window_surface_(&surface), resources_(&resources) {
   CreateInstance();
   CreateSurface();
   PickPhysicalDevice();
@@ -43,6 +43,7 @@ VulkanSectionCache::VulkanSectionCache(GLFWwindow* window,
   CreateDepthResources();
   CreateFramebuffers();
   CreatePipeline();
+  CreateHudPipeline();
   CreateCommands();
   CreateSync();
 }
@@ -65,6 +66,13 @@ VulkanSectionCache::~VulkanSectionCache() {
     }
     if (command_pool_ != VK_NULL_HANDLE) {
       vkDestroyCommandPool(device_, command_pool_, nullptr);
+    }
+    DestroyBuffer(overlay_vertices_);
+    if (hud_pipeline_ != VK_NULL_HANDLE) {
+      vkDestroyPipeline(device_, hud_pipeline_, nullptr);
+    }
+    if (hud_layout_ != VK_NULL_HANDLE) {
+      vkDestroyPipelineLayout(device_, hud_layout_, nullptr);
     }
     if (pipeline_ != VK_NULL_HANDLE) {
       vkDestroyPipeline(device_, pipeline_, nullptr);
@@ -108,6 +116,7 @@ void VulkanSectionCache::Upload(application::SectionId id,
 void VulkanSectionCache::BeginFrame() {
   Check(vkWaitForFences(device_, 1, &in_flight_, VK_TRUE, UINT64_MAX),
         "Failed to wait for Vulkan frame fence");
+  DestroyBuffer(overlay_vertices_);
   Check(vkResetFences(device_, 1, &in_flight_),
         "Failed to reset Vulkan frame fence");
   Check(vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, image_available_,
@@ -167,6 +176,51 @@ void VulkanSectionCache::Draw(const application::Mat4& view_projection) {
   }
 }
 
+void VulkanSectionCache::DrawOverlay(
+    const std::vector<application::HudRect>& rects) {
+  if (rects.empty() || hud_pipeline_ == VK_NULL_HANDLE) {
+    return;
+  }
+
+  struct HudVertex {
+    float x;
+    float y;
+    float r;
+    float g;
+    float b;
+    float a;
+  };
+  std::vector<HudVertex> vertices;
+  vertices.reserve(rects.size() * 6);
+  for (const application::HudRect& rect : rects) {
+    const float x0 = rect.x * 2.0f - 1.0f;
+    const float x1 = (rect.x + rect.w) * 2.0f - 1.0f;
+    const float y0 = 1.0f - rect.y * 2.0f;
+    const float y1 = 1.0f - (rect.y + rect.h) * 2.0f;
+    const HudVertex corners[4] = {
+        {x0, y0, rect.r, rect.g, rect.b, rect.a},
+        {x1, y0, rect.r, rect.g, rect.b, rect.a},
+        {x1, y1, rect.r, rect.g, rect.b, rect.a},
+        {x0, y1, rect.r, rect.g, rect.b, rect.a},
+    };
+    const int order[6] = {0, 1, 2, 0, 2, 3};
+    for (int index : order) {
+      vertices.push_back(corners[index]);
+    }
+  }
+
+  overlay_vertices_ =
+      CreateBuffer(sizeof(HudVertex) * vertices.size(),
+                   VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, vertices.data());
+  vkCmdBindPipeline(command_buffer_, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    hud_pipeline_);
+  const VkDeviceSize offset = 0;
+  vkCmdBindVertexBuffers(command_buffer_, 0, 1, &overlay_vertices_.handle,
+                         &offset);
+  vkCmdDraw(command_buffer_, static_cast<std::uint32_t>(vertices.size()), 1, 0,
+            0);
+}
+
 void VulkanSectionCache::EndFrame() {
   vkCmdEndRenderPass(command_buffer_);
   Check(vkEndCommandBuffer(command_buffer_),
@@ -198,10 +252,10 @@ void VulkanSectionCache::EndFrame() {
 }
 
 void VulkanSectionCache::CreateInstance() {
-  std::uint32_t extension_count = 0;
-  const char** extensions = glfwGetRequiredInstanceExtensions(&extension_count);
-  if (extensions == nullptr) {
-    throw std::runtime_error("GLFW did not return Vulkan instance extensions");
+  const std::vector<const char*> extensions =
+      window_surface_->InstanceExtensions();
+  if (extensions.empty()) {
+    throw std::runtime_error("Vulkan surface reported no instance extensions");
   }
 
   VkApplicationInfo app{};
@@ -212,15 +266,14 @@ void VulkanSectionCache::CreateInstance() {
   VkInstanceCreateInfo info{};
   info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
   info.pApplicationInfo = &app;
-  info.enabledExtensionCount = extension_count;
-  info.ppEnabledExtensionNames = extensions;
+  info.enabledExtensionCount = static_cast<std::uint32_t>(extensions.size());
+  info.ppEnabledExtensionNames = extensions.data();
   Check(vkCreateInstance(&info, nullptr, &instance_),
         "Failed to create Vulkan instance");
 }
 
 void VulkanSectionCache::CreateSurface() {
-  Check(glfwCreateWindowSurface(instance_, window_, nullptr, &surface_),
-        "Failed to create Vulkan window surface");
+  window_surface_->CreateSurface(instance_, &surface_);
 }
 
 void VulkanSectionCache::PickPhysicalDevice() {
@@ -310,7 +363,7 @@ void VulkanSectionCache::CreateSwapchain() {
 
   int width = 0;
   int height = 0;
-  glfwGetFramebufferSize(window_, &width, &height);
+  window_surface_->FramebufferSize(width, height);
   swapchain_extent_.width = std::clamp(
       static_cast<std::uint32_t>(width), caps.minImageExtent.width,
       caps.maxImageExtent.width == 0 ? static_cast<std::uint32_t>(width)
@@ -321,6 +374,9 @@ void VulkanSectionCache::CreateSwapchain() {
                                       : caps.maxImageExtent.height);
   if (caps.currentExtent.width != UINT32_MAX) {
     swapchain_extent_ = caps.currentExtent;
+  }
+  if (swapchain_extent_.width == 0 || swapchain_extent_.height == 0) {
+    throw std::runtime_error("Vulkan surface has a zero extent");
   }
 
   std::uint32_t image_count = caps.minImageCount + 1;
@@ -345,8 +401,26 @@ void VulkanSectionCache::CreateSwapchain() {
   } else {
     info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
   }
-  info.preTransform = caps.currentTransform;
-  info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+  VkSurfaceTransformFlagBitsKHR transform = caps.currentTransform;
+  if (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR) {
+    transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+  }
+  info.preTransform = transform;
+
+  VkCompositeAlphaFlagBitsKHR alpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+  const VkCompositeAlphaFlagBitsKHR preferred_alpha[] = {
+      VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+      VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+      VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+      VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+  };
+  for (const VkCompositeAlphaFlagBitsKHR candidate : preferred_alpha) {
+    if (caps.supportedCompositeAlpha & candidate) {
+      alpha = candidate;
+      break;
+    }
+  }
+  info.compositeAlpha = alpha;
   info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
   info.clipped = VK_TRUE;
   Check(vkCreateSwapchainKHR(device_, &info, nullptr, &swapchain_),
@@ -595,6 +669,117 @@ void VulkanSectionCache::CreatePipeline() {
   Check(vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &info, nullptr,
                                   &pipeline_),
         "Failed to create Vulkan graphics pipeline");
+
+  vkDestroyShaderModule(device_, vert, nullptr);
+  vkDestroyShaderModule(device_, frag, nullptr);
+}
+
+void VulkanSectionCache::CreateHudPipeline() {
+  VkShaderModule vert = LoadShader("shaders/hud.vert.spv");
+  VkShaderModule frag = LoadShader("shaders/hud.frag.spv");
+
+  VkPipelineShaderStageCreateInfo stages[2]{};
+  stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+  stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+  stages[0].module = vert;
+  stages[0].pName = "main";
+  stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+  stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+  stages[1].module = frag;
+  stages[1].pName = "main";
+
+  VkVertexInputBindingDescription binding{};
+  binding.binding = 0;
+  binding.stride = sizeof(float) * 6;
+  binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+
+  VkVertexInputAttributeDescription attributes[2]{};
+  attributes[0].location = 0;
+  attributes[0].binding = 0;
+  attributes[0].format = VK_FORMAT_R32G32_SFLOAT;
+  attributes[0].offset = 0;
+  attributes[1].location = 1;
+  attributes[1].binding = 0;
+  attributes[1].format = VK_FORMAT_R32G32B32A32_SFLOAT;
+  attributes[1].offset = sizeof(float) * 2;
+
+  VkPipelineVertexInputStateCreateInfo vertex_input{};
+  vertex_input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+  vertex_input.vertexBindingDescriptionCount = 1;
+  vertex_input.pVertexBindingDescriptions = &binding;
+  vertex_input.vertexAttributeDescriptionCount = 2;
+  vertex_input.pVertexAttributeDescriptions = attributes;
+
+  VkPipelineInputAssemblyStateCreateInfo assembly{};
+  assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+  assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+  VkPipelineViewportStateCreateInfo viewport{};
+  viewport.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+  viewport.viewportCount = 1;
+  viewport.scissorCount = 1;
+
+  VkPipelineRasterizationStateCreateInfo raster{};
+  raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+  raster.polygonMode = VK_POLYGON_MODE_FILL;
+  raster.cullMode = VK_CULL_MODE_NONE;
+  raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+  raster.lineWidth = 1.0f;
+
+  VkPipelineMultisampleStateCreateInfo multisample{};
+  multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+  multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+  VkPipelineDepthStencilStateCreateInfo depth{};
+  depth.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+  depth.depthTestEnable = VK_FALSE;
+  depth.depthWriteEnable = VK_FALSE;
+
+  VkPipelineColorBlendAttachmentState blend_attachment{};
+  blend_attachment.blendEnable = VK_TRUE;
+  blend_attachment.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+  blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+  blend_attachment.colorBlendOp = VK_BLEND_OP_ADD;
+  blend_attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+  blend_attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+  blend_attachment.alphaBlendOp = VK_BLEND_OP_ADD;
+  blend_attachment.colorWriteMask =
+      VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+      VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+  VkPipelineColorBlendStateCreateInfo blend{};
+  blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+  blend.attachmentCount = 1;
+  blend.pAttachments = &blend_attachment;
+
+  const VkDynamicState dynamics[] = {VK_DYNAMIC_STATE_VIEWPORT,
+                                     VK_DYNAMIC_STATE_SCISSOR};
+  VkPipelineDynamicStateCreateInfo dynamic{};
+  dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+  dynamic.dynamicStateCount = 2;
+  dynamic.pDynamicStates = dynamics;
+
+  VkPipelineLayoutCreateInfo layout{};
+  layout.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+  Check(vkCreatePipelineLayout(device_, &layout, nullptr, &hud_layout_),
+        "Failed to create Vulkan HUD pipeline layout");
+
+  VkGraphicsPipelineCreateInfo info{};
+  info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+  info.stageCount = 2;
+  info.pStages = stages;
+  info.pVertexInputState = &vertex_input;
+  info.pInputAssemblyState = &assembly;
+  info.pViewportState = &viewport;
+  info.pRasterizationState = &raster;
+  info.pMultisampleState = &multisample;
+  info.pDepthStencilState = &depth;
+  info.pColorBlendState = &blend;
+  info.pDynamicState = &dynamic;
+  info.layout = hud_layout_;
+  info.renderPass = render_pass_;
+  Check(vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &info, nullptr,
+                                  &hud_pipeline_),
+        "Failed to create Vulkan HUD pipeline");
 
   vkDestroyShaderModule(device_, vert, nullptr);
   vkDestroyShaderModule(device_, frag, nullptr);
