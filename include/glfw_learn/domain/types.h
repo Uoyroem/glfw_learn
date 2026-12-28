@@ -16,6 +16,12 @@ inline constexpr int kGridStep = 1;
 // One force unit splits the hit voxel one level deeper. The cap keeps one
 // strike from exploding into an unbounded fragment count.
 inline constexpr int kMaxImpactForce = 4;
+// Hard cap so repeated strikes cannot fill a level-1 cube with billions of
+// level-12 fragments. One force-4 strike makes 4096 voxels and still fits.
+inline constexpr int kMaxVoxelCount = 8192;
+// Spatial hash cell for overlap queries. Large enough that a size-2 voxel
+// covers only a few cells.
+inline constexpr int kOverlapCell = 512;
 
 struct Vec3i {
   int x = 0;

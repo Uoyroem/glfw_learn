@@ -14,8 +14,11 @@ namespace glfw_learn::sandbox {
 namespace {
 
 constexpr float kPickDistance = 80000.0f;
-constexpr float kPushUnitsPerSecond = 2048.0f;
-constexpr float kFallUnitsPerSecond = 4096.0f;
+constexpr float kPushExtentsPerSecond = 1.0f;
+constexpr float kMinPushUnitsPerSecond = 24.0f;
+constexpr float kFallUnitsPerSecond = 1024.0f;
+constexpr int kMaxPushStepsPerFrame = 64;
+constexpr int kMaxFallStepsPerFrame = 48;
 constexpr float kCameraUnitsPerSecond =
     3.0f * static_cast<float>(domain::kGridResolution);
 
@@ -153,12 +156,21 @@ void RunSession(application::IWorldStore& store,
                          (input.push_x != 0 || input.push_y != 0 ||
                           input.push_z != 0 || input.push_forward != 0 ||
                           input.push_strafe != 0);
+    int push_steps = 0;
+    int max_push_steps = 1;
     if (pushing) {
-      push_accum += kPushUnitsPerSecond * delta_time;
+      const domain::Voxel* aimed = store.GetWorld().Find(*looked);
+      const int extent = aimed != nullptr ? std::max(1, aimed->Extent()) : 1;
+      const float speed = std::max(kMinPushUnitsPerSecond,
+                                   static_cast<float>(extent) * kPushExtentsPerSecond);
+      max_push_steps = std::max(1, std::min(kMaxPushStepsPerFrame, extent / 16));
+      push_accum += speed * delta_time;
     } else {
       push_accum = 0.0f;
     }
-    while (looked.has_value() && push_accum >= 1.0f) {
+    while (looked.has_value() && push_accum >= 1.0f &&
+           push_steps < max_push_steps) {
+      ++push_steps;
       const int step = domain::kGridStep;
       if (input.push_x != 0) {
         push.Execute(*looked, domain::Vec3i{input.push_x * step, 0, 0});
@@ -189,11 +201,19 @@ void RunSession(application::IWorldStore& store,
       }
       push_accum -= 1.0f;
     }
+    if (push_steps == max_push_steps) {
+      push_accum = 0.0f;
+    }
 
     fall_accum += kFallUnitsPerSecond * delta_time;
-    while (fall_accum >= 1.0f) {
+    int fall_steps = 0;
+    while (fall_accum >= 1.0f && fall_steps < kMaxFallStepsPerFrame) {
       physics.Execute();
       fall_accum -= 1.0f;
+      ++fall_steps;
+    }
+    if (fall_steps == kMaxFallStepsPerFrame) {
+      fall_accum = 0.0f;
     }
 
     sync.Execute();

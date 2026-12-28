@@ -1,6 +1,9 @@
 #include "glfw_learn/adapters/mesh/naive_mesher.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "glfw_learn/adapters/sections/section_index.h"
@@ -14,6 +17,105 @@ struct FaceRect {
   int u1 = 0;
   int v1 = 0;
 };
+
+int FloorDiv(int value, int divisor) {
+  if (value >= 0) {
+    return value / divisor;
+  }
+  return -(((-value) + divisor - 1) / divisor);
+}
+
+std::uint64_t CellKey(int x, int y, int z) {
+  const auto pack = [](int value) {
+    return static_cast<std::uint64_t>(static_cast<std::uint32_t>(value) & 0x1fffffu);
+  };
+  return pack(x) | (pack(y) << 21) | (pack(z) << 42);
+}
+
+class SnapshotIndex {
+ public:
+  explicit SnapshotIndex(const std::vector<domain::Voxel>& snapshot)
+      : snapshot_(snapshot) {
+    for (std::size_t i = 0; i < snapshot_.size(); ++i) {
+      const domain::Aabb box = snapshot_[i].Bounds();
+      const int min_x = FloorDiv(box.min.x, domain::kOverlapCell);
+      const int min_y = FloorDiv(box.min.y, domain::kOverlapCell);
+      const int min_z = FloorDiv(box.min.z, domain::kOverlapCell);
+      const int max_x = FloorDiv(box.max.x - 1, domain::kOverlapCell);
+      const int max_y = FloorDiv(box.max.y - 1, domain::kOverlapCell);
+      const int max_z = FloorDiv(box.max.z - 1, domain::kOverlapCell);
+      for (int z = min_z; z <= max_z; ++z) {
+        for (int y = min_y; y <= max_y; ++y) {
+          for (int x = min_x; x <= max_x; ++x) {
+            buckets_[CellKey(x, y, z)].push_back(i);
+          }
+        }
+      }
+    }
+  }
+
+  void Collect(const domain::Aabb& box, std::vector<std::size_t>& ids) const {
+    ids.clear();
+    const int min_x = FloorDiv(box.min.x, domain::kOverlapCell);
+    const int min_y = FloorDiv(box.min.y, domain::kOverlapCell);
+    const int min_z = FloorDiv(box.min.z, domain::kOverlapCell);
+    const int max_x = FloorDiv(box.max.x - 1, domain::kOverlapCell);
+    const int max_y = FloorDiv(box.max.y - 1, domain::kOverlapCell);
+    const int max_z = FloorDiv(box.max.z - 1, domain::kOverlapCell);
+    std::unordered_set<std::size_t> unique;
+    for (int z = min_z; z <= max_z; ++z) {
+      for (int y = min_y; y <= max_y; ++y) {
+        for (int x = min_x; x <= max_x; ++x) {
+          const auto bucket = buckets_.find(CellKey(x, y, z));
+          if (bucket == buckets_.end()) {
+            continue;
+          }
+          for (const std::size_t id : bucket->second) {
+            unique.insert(id);
+          }
+        }
+      }
+    }
+    ids.assign(unique.begin(), unique.end());
+  }
+
+  const domain::Voxel& At(std::size_t index) const { return snapshot_[index]; }
+
+ private:
+  const std::vector<domain::Voxel>& snapshot_;
+  std::unordered_map<std::uint64_t, std::vector<std::size_t>> buckets_;
+};
+
+domain::Aabb FaceProbeBounds(const domain::Voxel& voxel, domain::FaceDir face) {
+  domain::Aabb box = voxel.Bounds();
+  switch (face) {
+    case domain::FaceDir::Front:
+      box.min.z = box.max.z;
+      box.max.z += 1;
+      break;
+    case domain::FaceDir::Back:
+      box.max.z = box.min.z;
+      box.min.z -= 1;
+      break;
+    case domain::FaceDir::Top:
+      box.min.y = box.max.y;
+      box.max.y += 1;
+      break;
+    case domain::FaceDir::Bottom:
+      box.max.y = box.min.y;
+      box.min.y -= 1;
+      break;
+    case domain::FaceDir::Right:
+      box.min.x = box.max.x;
+      box.max.x += 1;
+      break;
+    case domain::FaceDir::Left:
+      box.max.x = box.min.x;
+      box.min.x -= 1;
+      break;
+  }
+  return box;
+}
 
 bool Intersect(const FaceRect& a, const FaceRect& b, FaceRect& hit) {
   hit.u0 = std::max(a.u0, b.u0);
@@ -199,10 +301,12 @@ void EmitQuad(application::SectionMesh& mesh, const domain::Voxel& voxel,
 }
 
 void EmitVisibleFace(application::SectionMesh& mesh, const domain::Voxel& voxel,
-                     domain::FaceDir face,
-                     const std::vector<domain::Voxel>& snapshot) {
+                     domain::FaceDir face, const SnapshotIndex& index) {
   std::vector<FaceRect> visible{FaceBounds(voxel, face)};
-  for (const domain::Voxel& other : snapshot) {
+  std::vector<std::size_t> candidates;
+  index.Collect(FaceProbeBounds(voxel, face), candidates);
+  for (const std::size_t candidate : candidates) {
+    const domain::Voxel& other = index.At(candidate);
     if (other.id == voxel.id) {
       continue;
     }
@@ -237,12 +341,13 @@ application::SectionMesh NaiveMesher::Build(
     application::SectionId id,
     const std::vector<domain::Voxel>& snapshot) const {
   application::SectionMesh mesh;
+  const SnapshotIndex index(snapshot);
   for (const domain::Voxel& voxel : snapshot) {
     if (!VoxelStartsInSection(voxel, id)) {
       continue;
     }
     for (int face = 0; face < domain::kFaceCount; ++face) {
-      EmitVisibleFace(mesh, voxel, static_cast<domain::FaceDir>(face), snapshot);
+      EmitVisibleFace(mesh, voxel, static_cast<domain::FaceDir>(face), index);
     }
   }
   return mesh;

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <unordered_set>
 
 namespace glfw_learn::domain {
@@ -29,6 +30,20 @@ bool FaceOnParentBoundary(const Voxel& child, const Voxel& parent, FaceDir face)
       return child.origin.x == parent.origin.x;
   }
   return false;
+}
+
+int FloorDiv(int value, int divisor) {
+  if (value >= 0) {
+    return value / divisor;
+  }
+  return -(((-value) + divisor - 1) / divisor);
+}
+
+std::uint64_t CellKey(int x, int y, int z) {
+  const auto pack = [](int value) {
+    return static_cast<std::uint64_t>(static_cast<std::uint32_t>(value) & 0x1fffffu);
+  };
+  return pack(x) | (pack(y) << 21) | (pack(z) << 42);
 }
 
 std::array<Vec3i, 8> OctetOrigins(Vec3i parent_origin, int child_extent) {
@@ -70,6 +85,7 @@ std::optional<VoxelId> World::AddVoxel(Vec3i origin, int level, FaceProps fill) 
   }
 
   voxels_.emplace(voxel.id, voxel);
+  IndexInsert(voxel.id, voxel.Bounds());
   changes_.push_back(WorldChange{ChangeKind::Created, voxel.id, voxel.Bounds()});
   ++next_id_;
   return voxel.id;
@@ -81,6 +97,7 @@ bool World::RemoveVoxel(VoxelId id) {
     return false;
   }
 
+  IndexErase(id, it->second.Bounds());
   changes_.push_back(
       WorldChange{ChangeKind::Removed, id, it->second.Bounds()});
   voxels_.erase(it);
@@ -129,10 +146,13 @@ bool World::Push(VoxelId id, Vec3i delta) {
       return false;
     }
 
-    for (const auto& [other_id, other] : voxels_) {
+    std::vector<VoxelId> candidates;
+    CollectOverlapping(dest, candidates);
+    for (const VoxelId other_id : candidates) {
       if (other_id == current || in_group.count(other_id) != 0) {
         continue;
       }
+      const Voxel& other = voxels_.at(other_id);
       if (Overlaps(dest, other.Bounds())) {
         in_group.insert(other_id);
         queue.push_back(other_id);
@@ -150,7 +170,9 @@ bool World::Push(VoxelId id, Vec3i delta) {
   for (const VoxelId moved_id : group) {
     Voxel& voxel = voxels_.at(moved_id);
     const Aabb old_bounds = voxel.Bounds();
+    IndexErase(moved_id, old_bounds);
     voxel.origin = voxel.origin + delta;
+    IndexInsert(moved_id, voxel.Bounds());
     changes_.push_back(WorldChange{ChangeKind::Moved, moved_id,
                                    Union(old_bounds, voxel.Bounds())});
   }
@@ -166,7 +188,8 @@ std::optional<std::vector<VoxelId>> World::Split(VoxelId id) {
   const Voxel parent = *found;
   const int child_extent = parent.Extent() / 2;
   const int child_size = parent.size * 2;
-  if (child_extent <= 0 || !IsPowerOfTwoSize(child_size)) {
+  if (child_extent <= 0 || !IsPowerOfTwoSize(child_size) ||
+      voxels_.size() + 7 > static_cast<std::size_t>(kMaxVoxelCount)) {
     return std::nullopt;
   }
 
@@ -322,7 +345,20 @@ int World::StepGravity() {
   int moved = 0;
   const Vec3i down{0, -kGridStep, 0};
   for (const VoxelId id : ids) {
-    if (voxels_.find(id) != voxels_.end() && Push(id, down)) {
+    const auto it = voxels_.find(id);
+    if (it == voxels_.end()) {
+      continue;
+    }
+    if (it->second.origin.y <= 0) {
+      continue;
+    }
+    domain::Aabb support = it->second.Bounds();
+    support.max.y = support.min.y;
+    support.min.y -= kGridStep;
+    if (OverlapsAny(support, id)) {
+      continue;
+    }
+    if (Push(id, down)) {
       ++moved;
     }
   }
@@ -335,7 +371,11 @@ const Voxel* World::Find(VoxelId id) const {
 }
 
 const Voxel* World::OccupantAt(Vec3i point) const {
-  for (const auto& [_, voxel] : voxels_) {
+  std::vector<VoxelId> candidates;
+  CollectOverlapping(Aabb{point, Vec3i{point.x + 1, point.y + 1, point.z + 1}},
+                     candidates);
+  for (const VoxelId id : candidates) {
+    const Voxel& voxel = voxels_.at(id);
     if (Contains(voxel.Bounds(), point)) {
       return &voxel;
     }
@@ -353,8 +393,12 @@ std::vector<Voxel> World::All() const {
 }
 
 std::vector<Voxel> World::Overlapping(const Aabb& box) const {
+  std::vector<VoxelId> ids;
+  CollectOverlapping(box, ids);
   std::vector<Voxel> voxels;
-  for (const auto& [_, voxel] : voxels_) {
+  voxels.reserve(ids.size());
+  for (const VoxelId id : ids) {
+    const Voxel& voxel = voxels_.at(id);
     if (Overlaps(voxel.Bounds(), box)) {
       voxels.push_back(voxel);
     }
@@ -369,16 +413,40 @@ std::vector<WorldChange> World::DrainChanges() {
 }
 
 bool World::OverlapsAny(const Aabb& box, VoxelId ignore) const {
-  for (const auto& [id, voxel] : voxels_) {
-    if (id != ignore && Overlaps(voxel.Bounds(), box)) {
-      return true;
+  if (box.min.x >= box.max.x || box.min.y >= box.max.y ||
+      box.min.z >= box.max.z) {
+    return false;
+  }
+  const int min_x = FloorDiv(box.min.x, kOverlapCell);
+  const int min_y = FloorDiv(box.min.y, kOverlapCell);
+  const int min_z = FloorDiv(box.min.z, kOverlapCell);
+  const int max_x = FloorDiv(box.max.x - 1, kOverlapCell);
+  const int max_y = FloorDiv(box.max.y - 1, kOverlapCell);
+  const int max_z = FloorDiv(box.max.z - 1, kOverlapCell);
+  for (int z = min_z; z <= max_z; ++z) {
+    for (int y = min_y; y <= max_y; ++y) {
+      for (int x = min_x; x <= max_x; ++x) {
+        const auto bucket = buckets_.find(CellKey(x, y, z));
+        if (bucket == buckets_.end()) {
+          continue;
+        }
+        for (const VoxelId id : bucket->second) {
+          if (id != ignore && Overlaps(voxels_.at(id).Bounds(), box)) {
+            return true;
+          }
+        }
+      }
     }
   }
   return false;
 }
 
 const Voxel* World::FindExact(Vec3i origin, int size) const {
-  for (const auto& [_, voxel] : voxels_) {
+  std::vector<VoxelId> ids;
+  CollectOverlapping(
+      Aabb{origin, Vec3i{origin.x + 1, origin.y + 1, origin.z + 1}}, ids);
+  for (const VoxelId id : ids) {
+    const Voxel& voxel = voxels_.at(id);
     if (voxel.size == size && voxel.origin.x == origin.x &&
         voxel.origin.y == origin.y && voxel.origin.z == origin.z) {
       return &voxel;
@@ -390,9 +458,90 @@ const Voxel* World::FindExact(Vec3i origin, int size) const {
 VoxelId World::Insert(Voxel voxel) {
   voxel.id = next_id_;
   voxels_.emplace(voxel.id, voxel);
+  IndexInsert(voxel.id, voxel.Bounds());
   changes_.push_back(WorldChange{ChangeKind::Created, voxel.id, voxel.Bounds()});
   ++next_id_;
   return voxel.id;
+}
+
+void World::IndexInsert(VoxelId id, const Aabb& box) {
+  const int min_x = FloorDiv(box.min.x, kOverlapCell);
+  const int min_y = FloorDiv(box.min.y, kOverlapCell);
+  const int min_z = FloorDiv(box.min.z, kOverlapCell);
+  const int max_x = FloorDiv(box.max.x - 1, kOverlapCell);
+  const int max_y = FloorDiv(box.max.y - 1, kOverlapCell);
+  const int max_z = FloorDiv(box.max.z - 1, kOverlapCell);
+  for (int z = min_z; z <= max_z; ++z) {
+    for (int y = min_y; y <= max_y; ++y) {
+      for (int x = min_x; x <= max_x; ++x) {
+        buckets_[CellKey(x, y, z)].push_back(id);
+      }
+    }
+  }
+}
+
+void World::IndexErase(VoxelId id, const Aabb& box) {
+  const int min_x = FloorDiv(box.min.x, kOverlapCell);
+  const int min_y = FloorDiv(box.min.y, kOverlapCell);
+  const int min_z = FloorDiv(box.min.z, kOverlapCell);
+  const int max_x = FloorDiv(box.max.x - 1, kOverlapCell);
+  const int max_y = FloorDiv(box.max.y - 1, kOverlapCell);
+  const int max_z = FloorDiv(box.max.z - 1, kOverlapCell);
+  for (int z = min_z; z <= max_z; ++z) {
+    for (int y = min_y; y <= max_y; ++y) {
+      for (int x = min_x; x <= max_x; ++x) {
+        auto bucket = buckets_.find(CellKey(x, y, z));
+        if (bucket == buckets_.end()) {
+          continue;
+        }
+        auto& ids = bucket->second;
+        ids.erase(std::remove(ids.begin(), ids.end(), id), ids.end());
+        if (ids.empty()) {
+          buckets_.erase(bucket);
+        }
+      }
+    }
+  }
+}
+
+void World::CollectOverlapping(const Aabb& box, std::vector<VoxelId>& ids) const {
+  ids.clear();
+  if (box.min.x >= box.max.x || box.min.y >= box.max.y ||
+      box.min.z >= box.max.z) {
+    return;
+  }
+  const int min_x = FloorDiv(box.min.x, kOverlapCell);
+  const int min_y = FloorDiv(box.min.y, kOverlapCell);
+  const int min_z = FloorDiv(box.min.z, kOverlapCell);
+  const int max_x = FloorDiv(box.max.x - 1, kOverlapCell);
+  const int max_y = FloorDiv(box.max.y - 1, kOverlapCell);
+  const int max_z = FloorDiv(box.max.z - 1, kOverlapCell);
+  const long long cells = static_cast<long long>(max_x - min_x + 1) *
+                          static_cast<long long>(max_y - min_y + 1) *
+                          static_cast<long long>(max_z - min_z + 1);
+  std::unordered_set<VoxelId> unique;
+  if (cells > 4096) {
+    for (const auto& [_, bucket] : buckets_) {
+      for (const VoxelId id : bucket) {
+        unique.insert(id);
+      }
+    }
+  } else {
+    for (int z = min_z; z <= max_z; ++z) {
+      for (int y = min_y; y <= max_y; ++y) {
+        for (int x = min_x; x <= max_x; ++x) {
+          const auto bucket = buckets_.find(CellKey(x, y, z));
+          if (bucket == buckets_.end()) {
+            continue;
+          }
+          for (const VoxelId id : bucket->second) {
+            unique.insert(id);
+          }
+        }
+      }
+    }
+  }
+  ids.assign(unique.begin(), unique.end());
 }
 
 }  // namespace glfw_learn::domain

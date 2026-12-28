@@ -524,6 +524,36 @@ int main() {
   Expect(impact_target.has_value() && impact_use.Execute(*impact_target, 1) == 1,
          "impact use case splits by force");
 
+  domain::World tiny_push;
+  const auto tiny_a = tiny_push.AddVoxel(domain::Vec3i{0, 0, 0}, 12, {});
+  const auto tiny_b = tiny_push.AddVoxel(domain::Vec3i{1, 0, 0}, 12, {});
+  Expect(tiny_a.has_value() && tiny_b.has_value(), "level-12 neighbors are created");
+  Expect(tiny_push.Push(*tiny_a, domain::Vec3i{domain::kGridStep, 0, 0}),
+         "level-12 push moves a blocked neighbor");
+  Expect(tiny_push.Find(*tiny_a)->origin.x == 1 &&
+             tiny_push.Find(*tiny_b)->origin.x == 2,
+         "level-12 push advances exactly one grid cell");
+
+  domain::World budget;
+  const auto budget_root = budget.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  Expect(budget_root.has_value() && budget.Impact(*budget_root, 4) == 4,
+         "force 4 still fits under the voxel cap");
+  Expect(budget.All().size() == 4096, "force 4 creates 4096 fragments");
+  bool split_more = true;
+  while (split_more) {
+    split_more = false;
+    for (const domain::Voxel& voxel : budget.All()) {
+      if (budget.Split(voxel.id).has_value()) {
+        split_more = true;
+        break;
+      }
+    }
+  }
+  Expect(budget.All().size() <= static_cast<std::size_t>(domain::kMaxVoxelCount),
+         "split refuses to exceed the voxel cap");
+  Expect(budget.All().size() + 7 > static_cast<std::size_t>(domain::kMaxVoxelCount),
+         "the voxel cap stops the next split");
+
   const float impact_x =
       (adapters::TouchMetrics::kImpactX + adapters::TouchMetrics::kImpactW * 0.5f) *
       1000.0f;
