@@ -13,6 +13,9 @@ inline constexpr int kMaxVoxelSize = 4096;
 inline constexpr int kGridResolution = kMaxVoxelSize;
 // One unit of the 4096 grid. Small steps make movement look smooth.
 inline constexpr int kGridStep = 1;
+// One force unit splits the hit voxel one level deeper. The cap keeps one
+// strike from exploding into an unbounded fragment count.
+inline constexpr int kMaxImpactForce = 4;
 
 struct Vec3i {
   int x = 0;
@@ -82,6 +85,18 @@ inline int SizeCodeFromLevel(int level) {
   }
   const int size = 1 << level;
   return IsPowerOfTwoSize(size) ? size : 0;
+}
+
+inline int LevelFromSize(int size) {
+  if (!IsPowerOfTwoSize(size)) {
+    return 0;
+  }
+  int level = 0;
+  while (size > 1) {
+    size >>= 1;
+    ++level;
+  }
+  return level;
 }
 
 inline int VoxelExtent(int size) {

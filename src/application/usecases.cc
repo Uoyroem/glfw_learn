@@ -53,6 +53,10 @@ std::optional<domain::VoxelId> MergeVoxel::Execute(domain::VoxelId id) {
   return store_.GetWorld().Merge(id);
 }
 
+int ImpactVoxel::Execute(domain::VoxelId id, int force) {
+  return store_.GetWorld().Impact(id, force);
+}
+
 int StepVoxelPhysics::Execute() { return store_.GetWorld().StepGravity(); }
 
 void SyncPresentation::Execute() {

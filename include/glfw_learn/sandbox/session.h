@@ -18,6 +18,7 @@ struct FrameInput {
   int push_z = 0;
   int push_forward = 0;
   int push_strafe = 0;
+  int impact_force = 0;
 };
 
 class ISessionHost {

@@ -271,6 +271,39 @@ std::optional<VoxelId> World::Merge(VoxelId id) {
   return Insert(parent);
 }
 
+int World::Impact(VoxelId id, int force) {
+  if (force < 1 || Find(id) == nullptr) {
+    return 0;
+  }
+  if (force > kMaxImpactForce) {
+    force = kMaxImpactForce;
+  }
+
+  int applied = 0;
+  std::vector<VoxelId> current{id};
+  for (int step = 0; step < force; ++step) {
+    std::vector<VoxelId> next;
+    bool split_any = false;
+    for (const VoxelId voxel_id : current) {
+      const std::optional<std::vector<VoxelId>> children = Split(voxel_id);
+      if (!children.has_value()) {
+        if (Find(voxel_id) != nullptr) {
+          next.push_back(voxel_id);
+        }
+        continue;
+      }
+      split_any = true;
+      next.insert(next.end(), children->begin(), children->end());
+    }
+    if (!split_any) {
+      break;
+    }
+    current.swap(next);
+    ++applied;
+  }
+  return applied;
+}
+
 int World::StepGravity() {
   std::vector<VoxelId> ids;
   ids.reserve(voxels_.size());

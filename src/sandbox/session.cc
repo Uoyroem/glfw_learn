@@ -87,6 +87,7 @@ void RunSession(application::IWorldStore& store,
   application::SyncPresentation sync(store, sections, mesher, gpu);
   application::PaintVoxelFace paint(store);
   application::PushVoxel push(store);
+  application::ImpactVoxel impact(store);
   application::StepVoxelPhysics physics(store);
 
   const int initial_height = host.Height() > 0 ? host.Height() : 1;
@@ -98,6 +99,7 @@ void RunSession(application::IWorldStore& store,
   bool painted = false;
   float push_accum = 0.0f;
   float fall_accum = 0.0f;
+  int last_impact_force = 0;
 
   while (!host.ShouldClose()) {
     if (!host.CanDraw()) {
@@ -142,6 +144,11 @@ void RunSession(application::IWorldStore& store,
 
     const std::optional<domain::VoxelId> looked =
         PickVoxel(store.GetWorld(), camera);
+    if (looked.has_value() && input.impact_force > 0 &&
+        input.impact_force != last_impact_force) {
+      impact.Execute(*looked, input.impact_force);
+    }
+    last_impact_force = input.impact_force;
     const bool pushing = looked.has_value() &&
                          (input.push_x != 0 || input.push_y != 0 ||
                           input.push_z != 0 || input.push_forward != 0 ||

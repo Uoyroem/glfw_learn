@@ -55,6 +55,13 @@ FrameInput GlfwSessionHost::SampleInput() {
                  static_cast<int>(window_.KeyPressed(GLFW_KEY_UP));
   input.push_y = static_cast<int>(window_.KeyPressed(GLFW_KEY_PAGE_UP)) -
                  static_cast<int>(window_.KeyPressed(GLFW_KEY_PAGE_DOWN));
+  if (window_.KeyPressed(GLFW_KEY_3)) {
+    input.impact_force = 3;
+  } else if (window_.KeyPressed(GLFW_KEY_2)) {
+    input.impact_force = 2;
+  } else if (window_.KeyPressed(GLFW_KEY_1)) {
+    input.impact_force = 1;
+  }
   return input;
 }
 

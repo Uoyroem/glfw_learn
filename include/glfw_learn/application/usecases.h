@@ -49,6 +49,15 @@ class MergeVoxel {
   IWorldStore& store_;
 };
 
+class ImpactVoxel {
+ public:
+  explicit ImpactVoxel(IWorldStore& store) : store_(store) {}
+  int Execute(domain::VoxelId id, int force);
+
+ private:
+  IWorldStore& store_;
+};
+
 class StepVoxelPhysics {
  public:
   explicit StepVoxelPhysics(IWorldStore& store) : store_(store) {}

@@ -18,6 +18,7 @@ class World {
   int StepGravity();
   std::optional<std::vector<VoxelId>> Split(VoxelId id);
   std::optional<VoxelId> Merge(VoxelId id);
+  int Impact(VoxelId id, int force);
 
   const Voxel* Find(VoxelId id) const;
   const Voxel* OccupantAt(Vec3i point) const;
