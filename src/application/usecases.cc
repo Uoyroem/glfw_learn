@@ -18,21 +18,21 @@ void CreateDemoWorld::Execute() {
   big.r = 40;
   big.g = 120;
   big.b = 220;
-  world.AddVoxel(domain::Vec3i{20480, 0, 0}, 2, big);
+  world.AddVoxel(domain::Vec3i{20480, 0, 0}, 1, big);
 
   domain::FaceProps cap;
   cap.r = 220;
   cap.g = 180;
   cap.b = 40;
-  world.AddVoxel(domain::Vec3i{20480, 1024, 0}, 2, cap);
+  world.AddVoxel(domain::Vec3i{20480, 2048, 0}, 1, cap);
 
   domain::FaceProps crate;
   crate.r = 210;
   crate.g = 90;
   crate.b = 40;
-  world.AddVoxel(domain::Vec3i{8192, 2048, 8192}, 2, crate);
-  world.AddVoxel(domain::Vec3i{12288, 2048, 10240}, 2, crate);
-  world.AddVoxel(domain::Vec3i{12288, 3072, 10240}, 2, crate);
+  world.AddVoxel(domain::Vec3i{8192, 2048, 8192}, 1, crate);
+  world.AddVoxel(domain::Vec3i{12288, 2048, 10240}, 1, crate);
+  world.AddVoxel(domain::Vec3i{12288, 4096, 10240}, 1, crate);
 }
 
 bool PaintVoxelFace::Execute(domain::VoxelId id, domain::FaceDir face,

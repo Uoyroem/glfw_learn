@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <utility>
 
 #include "glfw_learn/application/usecases.h"
 #include "glfw_learn/domain/world.h"
@@ -13,9 +14,44 @@ namespace glfw_learn::sandbox {
 namespace {
 
 constexpr float kPickDistance = 80000.0f;
-constexpr float kPickStride = 64.0f;
 constexpr float kPushUnitsPerSecond = 2048.0f;
 constexpr float kFallUnitsPerSecond = 4096.0f;
+constexpr float kCameraUnitsPerSecond =
+    3.0f * static_cast<float>(domain::kGridResolution);
+
+bool RayHitsAabb(float ox, float oy, float oz, float dx, float dy, float dz,
+                 const domain::Aabb& box, float max_distance, float& hit) {
+  float tmin = 0.0f;
+  float tmax = max_distance;
+  const float origin[3] = {ox, oy, oz};
+  const float direction[3] = {dx, dy, dz};
+  const float bounds_min[3] = {static_cast<float>(box.min.x),
+                               static_cast<float>(box.min.y),
+                               static_cast<float>(box.min.z)};
+  const float bounds_max[3] = {static_cast<float>(box.max.x),
+                               static_cast<float>(box.max.y),
+                               static_cast<float>(box.max.z)};
+  for (int axis = 0; axis < 3; ++axis) {
+    if (std::fabs(direction[axis]) < 1.0e-8f) {
+      if (origin[axis] < bounds_min[axis] || origin[axis] >= bounds_max[axis]) {
+        return false;
+      }
+      continue;
+    }
+    float t0 = (bounds_min[axis] - origin[axis]) / direction[axis];
+    float t1 = (bounds_max[axis] - origin[axis]) / direction[axis];
+    if (t0 > t1) {
+      std::swap(t0, t1);
+    }
+    tmin = std::max(tmin, t0);
+    tmax = std::min(tmax, t1);
+    if (tmin > tmax) {
+      return false;
+    }
+  }
+  hit = tmin;
+  return true;
+}
 
 std::optional<domain::VoxelId> PickVoxel(const domain::World& world,
                                          const Camera& camera) {
@@ -28,15 +64,17 @@ std::optional<domain::VoxelId> PickVoxel(const domain::World& world,
   camera.Position(px, py, pz);
   camera.Forward(fx, fy, fz);
 
-  for (float t = 0.0f; t <= kPickDistance; t += kPickStride) {
-    const domain::Vec3i cell{static_cast<int>(std::floor(px + fx * t)),
-                             static_cast<int>(std::floor(py + fy * t)),
-                             static_cast<int>(std::floor(pz + fz * t))};
-    if (const domain::Voxel* voxel = world.OccupantAt(cell)) {
-      return voxel->id;
+  std::optional<domain::VoxelId> best;
+  float best_hit = kPickDistance;
+  for (const domain::Voxel& voxel : world.All()) {
+    float hit = 0.0f;
+    if (RayHitsAabb(px, py, pz, fx, fy, fz, voxel.Bounds(), kPickDistance, hit) &&
+        hit < best_hit) {
+      best_hit = hit;
+      best = voxel.id;
     }
   }
-  return std::nullopt;
+  return best;
 }
 
 }  // namespace
@@ -54,7 +92,7 @@ void RunSession(application::IWorldStore& store,
   const int initial_height = host.Height() > 0 ? host.Height() : 1;
   const float aspect = static_cast<float>(std::max(host.Width(), 1)) /
                        static_cast<float>(initial_height);
-  Camera camera(aspect, 12.0f, 0.12f);
+  Camera camera(aspect, kCameraUnitsPerSecond, 0.12f);
 
   float last_time = host.TimeSeconds();
   bool painted = false;

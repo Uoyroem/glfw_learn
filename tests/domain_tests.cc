@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 
@@ -130,6 +131,71 @@ int main() {
       6;
   Expect(covered_quads == 17,
          "fully covered mixed-size side hides the large face");
+
+  domain::World shifted;
+  shifted.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  const auto shifted_neighbor = shifted.AddVoxel(domain::Vec3i{2048, 0, 0}, 2, {});
+  Expect(shifted_neighbor.has_value() &&
+             shifted.Push(*shifted_neighbor, domain::Vec3i{0, 1, 0}),
+         "small neighbor can slide by one grid unit");
+  const auto shifted_mesh =
+      mesher.Build(application::SectionId{0, 0, 0}, shifted.All());
+  bool covered_point_visible = false;
+  bool open_point_visible = false;
+  for (std::size_t i = 0; i + 5 < shifted_mesh.indices.size(); i += 6) {
+    const auto& a = shifted_mesh.vertices[shifted_mesh.indices[i]];
+    const auto& b = shifted_mesh.vertices[shifted_mesh.indices[i + 1]];
+    const auto& c = shifted_mesh.vertices[shifted_mesh.indices[i + 2]];
+    const auto& d = shifted_mesh.vertices[shifted_mesh.indices[i + 5]];
+    if (a.x != 2048.0f || b.x != 2048.0f || c.x != 2048.0f || d.x != 2048.0f) {
+      continue;
+    }
+    const float ymin = std::min(std::min(a.y, b.y), std::min(c.y, d.y));
+    const float ymax = std::max(std::max(a.y, b.y), std::max(c.y, d.y));
+    const float zmin = std::min(std::min(a.z, b.z), std::min(c.z, d.z));
+    const float zmax = std::max(std::max(a.z, b.z), std::max(c.z, d.z));
+    covered_point_visible =
+        covered_point_visible ||
+        (10.0f > ymin && 10.0f < ymax && 10.0f > zmin && 10.0f < zmax);
+    open_point_visible =
+        open_point_visible ||
+        (1500.0f > ymin && 1500.0f < ymax && 10.0f > zmin && 10.0f < zmax);
+  }
+  Expect(!covered_point_visible,
+         "face culling follows a neighbor that moved off the coarse cell");
+  Expect(open_point_visible,
+         "the uncovered part of a shifted face stays visible");
+
+  domain::World fine;
+  fine.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  fine.AddVoxel(domain::Vec3i{2048, 16, 16}, 12, {});
+  const auto fine_mesh =
+      mesher.Build(application::SectionId{0, 0, 0}, fine.All());
+  Expect(fine_mesh.indices.size() / 6 < 32,
+         "a finest voxel does not explode the large-face mesh");
+  bool fine_patch_visible = false;
+  bool beside_fine_visible = false;
+  for (std::size_t i = 0; i + 5 < fine_mesh.indices.size(); i += 6) {
+    const auto& a = fine_mesh.vertices[fine_mesh.indices[i]];
+    const auto& b = fine_mesh.vertices[fine_mesh.indices[i + 1]];
+    const auto& c = fine_mesh.vertices[fine_mesh.indices[i + 2]];
+    const auto& d = fine_mesh.vertices[fine_mesh.indices[i + 5]];
+    if (a.x != 2048.0f || b.x != 2048.0f || c.x != 2048.0f || d.x != 2048.0f) {
+      continue;
+    }
+    const float ymin = std::min(std::min(a.y, b.y), std::min(c.y, d.y));
+    const float ymax = std::max(std::max(a.y, b.y), std::max(c.y, d.y));
+    const float zmin = std::min(std::min(a.z, b.z), std::min(c.z, d.z));
+    const float zmax = std::max(std::max(a.z, b.z), std::max(c.z, d.z));
+    fine_patch_visible =
+        fine_patch_visible ||
+        (16.5f > ymin && 16.5f < ymax && 16.5f > zmin && 16.5f < zmax);
+    beside_fine_visible =
+        beside_fine_visible ||
+        (18.0f > ymin && 18.0f < ymax && 16.5f > zmin && 16.5f < zmax);
+  }
+  Expect(!fine_patch_visible, "finest voxel hides only its own face patch");
+  Expect(beside_fine_visible, "face beside a finest voxel stays visible");
 
   domain::World oversized;
   Expect(!oversized.AddVoxel(domain::Vec3i{0, 0, 0}, 13, {}).has_value(),

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "glfw_learn/application/ports.h"
+#include "glfw_learn/domain/types.h"
 
 namespace glfw_learn::sandbox {
 
@@ -20,7 +21,7 @@ class Camera {
   void Rebuild();
 
   float aspect_ = 1.0f;
-  float speed_ = 12288.0f;
+  float speed_ = 3.0f * static_cast<float>(domain::kGridResolution);
   float sensitivity_ = 0.12f;
   float yaw_ = -90.0f;
   float pitch_ = -35.0f;
