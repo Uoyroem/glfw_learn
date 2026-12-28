@@ -1,14 +1,14 @@
 # glfw_learn
 
-Учебный проект на C++20 и OpenGL 4.2. Программа открывает окно GLFW, рисует плоскость из цветных вокселей и даёт свободно летать камерой.
-
-Это ранний каркас: один общий меш куба, ECS на EnTT и instancing. Полноценного мира, текстур и редактора блоков здесь ещё нет.
+Учебный воксельный прототип на C++20 и OpenGL 4.2. Проект разложен по Clean Architecture: мир хранит данные, изменение данных пересобирает затронутые секции, OpenGL только рисует уже готовые меши.
 
 ## Что видно при запуске
 
-- сетка `10×10` зелёных кубов;
+- плоскость `10×10` зелёных вокселей размера 2;
 - камера от первого лица;
 - курсор захвачен окном.
+
+Клавиша `R` красит верхнюю грань первого вокселя в красный. Это проверка того, что правка данных пересобирает секцию.
 
 ## Управление
 
@@ -18,94 +18,97 @@
 | Влево / вправо | `A` / `D` |
 | Вверх / вниз | `Space` / `Left Shift` |
 | Обзор | мышь |
+| Покрасить грань | `R` |
 | Выход | закрыть окно |
+
+## Архитектура
+
+Зависимости идут только внутрь:
+
+```text
+sandbox / GLFW / OpenGL
+        ↓
+adapters: store, sections, mesher, GPU cache
+        ↓
+application: use cases и порты
+        ↓
+domain: мир, воксель, грань, сетка
+```
+
+```text
+include/glfw_learn/domain/         правила мира без графики
+include/glfw_learn/application/    сценарии и порты
+include/glfw_learn/adapters/       память, секции, мешер, OpenGL, GLFW
+include/glfw_learn/sandbox/        окно, камера, цикл
+src/                               реализации
+tests/                             проверки домена и мешера без окна
+resources/shaders/                 шейдеры секционного меша
+```
+
+Поток кадра:
+
+```text
+ввод
+  → use case меняет мир
+  → журнал фиксирует WorldChange
+  → SyncPresentation находит грязные секции 64×64×64
+  → NaiveMesher собирает CPU-меш секции
+  → GlSectionCache перезаписывает GPU-буфер секции
+  → кадр рисует кэш секций
+```
+
+Домен не знает OpenGL, GLFW и размер GPU-буфера. Секция — разрез адаптера. Воксель хранит шесть граней: цвет и свет.
 
 ## Зависимости
 
-Проект собирается через CMake 3.24+ и компилятор с поддержкой C++20.
-
-Библиотеки подключены как git-сабмодули:
-
-- [GLFW](https://github.com/glfw/glfw) — окно и ввод;
-- [GLAD](https://github.com/Dav1dde/glad) — загрузка функций OpenGL;
-- [GLM](https://github.com/g-truc/glm) — математика;
-- [EnTT](https://github.com/skypjack/entt) — ECS.
-
-Для генерации GLAD нужны Python 3 и Jinja2:
+Нужны CMake 3.24+, компилятор C++20, Python 3 и Jinja2 для GLAD:
 
 ```bash
 python3 -m pip install "Jinja2>=2.7,<4.0"
 ```
 
-Также нужны драйвер OpenGL и системные пакеты для GLFW. На Windows исходные пресеты рассчитаны на MSVC и Ninja. На Linux обычно нужны заголовки X11 и OpenGL.
+Сабмодули:
+
+- GLFW — окно и ввод;
+- GLAD — загрузка OpenGL;
+- GLM — математика камеры.
+
+На Linux нужны заголовки OpenGL и X11. На Windows исходные пресеты рассчитаны на MSVC и Ninja.
 
 ## Сборка
-
-Клонировать вместе с сабмодулями:
 
 ```bash
 git clone --recurse-submodules https://github.com/Uoyroem/glfw_learn.git
 cd glfw_learn
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
 ```
 
-Если репозиторий уже склонирован без сабмодулей:
+Если репозиторий уже склонирован:
 
 ```bash
 git submodule update --init --recursive
 ```
 
-Сборка через CMake:
-
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGLFW_BUILD_DOCS=OFF -DGLFW_BUILD_EXAMPLES=OFF -DGLFW_BUILD_TESTS=OFF
-cmake --build build
-```
-
-На Windows можно использовать готовые пресеты:
+На Windows:
 
 ```bash
 cmake --preset x64-release
 cmake --build --preset x64-release
 ```
 
-Исполняемый файл появляется в каталоге `bin` внутри каталога сборки. Рядом с ним CMake копирует `resources/`.
-
 ## Запуск
-
-Запускать лучше сам бинарник, а не копировать его в другое место: шейдеры ищутся в `resources/` рядом с исполняемым файлом.
 
 ```bash
 ./build/bin/glfw_learn
 ```
 
-На Windows путь зависит от генератора и пресета, например `out/build/x64-release/bin/glfw_learn.exe`.
-
-## Структура
-
-```text
-include/glfw_learn/     заголовки движка, камеры, трансформа и вокселей
-src/                    точка входа и реализации
-resources/shaders/      vertex- и fragment-шейдеры вокселей
-vendors/                сабмодули GLFW, GLAD, GLM и EnTT
-```
-
-Коротко по модулям:
-
-- `Engine` создаёт окно, контекст OpenGL и крутит главный цикл;
-- `ResourceManager` читает файлы из `resources/`;
-- `CameraSystem` обрабатывает клавиатуру и мышь;
-- `TransformSystem`, `DirectionSystem` и `LookAtDirectionSystem` собирают матрицы;
-- `VoxelRenderingSystem` загружает шейдеры, хранит меш куба и рисует все воксели одним `glDrawElementsInstanced`.
-
-## Как устроена отрисовка
-
-У каждого вокселя есть позиция, цвет и матрица. На GPU лежит один куб: 8 вершин и 36 индексов. Перед кадром система собирает массив экземпляров и отправляет его в видеопамять. Затем один instanced draw call рисует всю сетку.
-
-В структуре `Voxel` ещё остаются поля `size` и `faces`. `VoxelTransformSystem` переводит `size` в масштаб, а маска граней в текущем instanced-проходе не используется.
+Шейдеры читаются из `resources/` рядом с исполняемым файлом.
 
 ## Ограничения
 
-- нет готовых бинарников;
-- нет проверки ошибок компиляции шейдеров;
-- мир пока демонстрационный: сто кубов одной формы;
-- проект остановился на учебном прототипе.
+- слияние, деление и удар по структуре ещё не реализованы;
+- сетка игрока уже есть в домене, редактор сетки ещё не подключён;
+- мешер скрывает грань только у соседа того же размера;
+- хранение мира пока простое, без плотной упаковки.
