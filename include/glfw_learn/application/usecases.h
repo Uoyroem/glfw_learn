@@ -31,6 +31,24 @@ class PushVoxel {
   IWorldStore& store_;
 };
 
+class SplitVoxel {
+ public:
+  explicit SplitVoxel(IWorldStore& store) : store_(store) {}
+  std::optional<std::vector<domain::VoxelId>> Execute(domain::VoxelId id);
+
+ private:
+  IWorldStore& store_;
+};
+
+class MergeVoxel {
+ public:
+  explicit MergeVoxel(IWorldStore& store) : store_(store) {}
+  std::optional<domain::VoxelId> Execute(domain::VoxelId id);
+
+ private:
+  IWorldStore& store_;
+};
+
 class StepVoxelPhysics {
  public:
   explicit StepVoxelPhysics(IWorldStore& store) : store_(store) {}
