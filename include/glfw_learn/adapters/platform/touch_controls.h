@@ -21,9 +21,9 @@ struct TouchSample {
   float move_z = 0;
   float look_dx = 0;
   float look_dy = 0;
-  int push_x = 0;
+  int push_forward = 0;
+  int push_strafe = 0;
   int push_y = 0;
-  int push_z = 0;
 };
 
 struct TouchMetrics {
@@ -101,9 +101,9 @@ class TouchControls {
   float width_ = 0;
   float height_ = 0;
   bool aiming_ = false;
-  int push_x_ = 0;
+  int push_forward_ = 0;
+  int push_strafe_ = 0;
   int push_y_ = 0;
-  int push_z_ = 0;
   std::vector<Button> buttons_;
   std::vector<ActivePointer> pointers_;
 };

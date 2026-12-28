@@ -3,6 +3,7 @@
 
 #include "glfw_learn/adapters/mesh/naive_mesher.h"
 #include "glfw_learn/adapters/platform/touch_controls.h"
+#include "glfw_learn/sandbox/push_direction.h"
 #include "glfw_learn/adapters/sections/section_index.h"
 #include "glfw_learn/application/usecases.h"
 #include "glfw_learn/adapters/memory/memory_world_store.h"
@@ -217,7 +218,8 @@ int main() {
   const adapters::TouchSample look_sample = touch.Consume();
   Expect(look_sample.look_dx == 40.0f, "right-side drag yaws the view");
   Expect(look_sample.look_dy == 20.0f, "upward drag pitches the view");
-  Expect(look_sample.push_z == 0, "look drag does not push");
+  Expect(look_sample.push_forward == 0 && look_sample.push_strafe == 0,
+         "look drag does not push");
 
   const float fly_x =
       (adapters::TouchMetrics::kFlyUpX + adapters::TouchMetrics::kFlyW * 0.5f) *
@@ -249,7 +251,8 @@ int main() {
   push_press.x = push_x;
   push_press.y = push_y;
   touch.Pointer(push_press);
-  Expect(touch.Consume().push_z == 0, "push pad is hidden until a voxel is aimed");
+  Expect(touch.Consume().push_forward == 0,
+         "push pad is hidden until a voxel is aimed");
   touch.Pointer(adapters::PointerEvent{4, adapters::PointerPhase::Up, push_x, push_y});
 
   touch.SetAiming(true);
@@ -262,8 +265,17 @@ int main() {
   Expect(push_buttons == 6, "aiming shows six push buttons");
   touch.Pointer(push_press);
   const adapters::TouchSample pushed = touch.Consume();
-  Expect(pushed.push_z == -1, "forward button pushes one grid step");
-  Expect(touch.Consume().push_z == 0, "push button does not repeat");
+  Expect(pushed.push_forward == 1, "forward button pushes away from the camera");
+  Expect(touch.Consume().push_forward == 0, "push button does not repeat");
+
+  const domain::Vec3i look_neg_z =
+      sandbox::HorizontalGridStep(0.0f, -1.0f, domain::kGridStep);
+  Expect(look_neg_z.x == 0 && look_neg_z.z == -domain::kGridStep,
+         "looking along -Z pushes forward on -Z");
+  const domain::Vec3i look_pos_x =
+      sandbox::HorizontalGridStep(1.0f, 0.2f, domain::kGridStep);
+  Expect(look_pos_x.x == domain::kGridStep && look_pos_x.z == 0,
+         "looking mostly along +X pushes forward on +X");
 
   if (failures != 0) {
     std::cerr << failures << " checks failed\n";

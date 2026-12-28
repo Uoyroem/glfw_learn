@@ -155,9 +155,9 @@ FrameInput AndroidSessionHost::SampleInput() {
   input.move_z = sample.move_z;
   input.look_dx = sample.look_dx;
   input.look_dy = sample.look_dy;
-  input.push_x = sample.push_x;
+  input.push_forward = sample.push_forward;
+  input.push_strafe = sample.push_strafe;
   input.push_y = sample.push_y;
-  input.push_z = sample.push_z;
   return input;
 }
 

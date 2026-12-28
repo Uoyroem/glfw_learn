@@ -45,13 +45,13 @@ void TouchControls::Pointer(const PointerEvent& event) {
     }
     if (IsPush(control)) {
       if (control == Control::PushLeft) {
-        push_x_ = -1;
+        push_strafe_ = -1;
       } else if (control == Control::PushRight) {
-        push_x_ = 1;
+        push_strafe_ = 1;
       } else if (control == Control::PushForward) {
-        push_z_ = -1;
+        push_forward_ = 1;
       } else if (control == Control::PushBack) {
-        push_z_ = 1;
+        push_forward_ = -1;
       } else if (control == Control::PushUp) {
         push_y_ = 1;
       } else if (control == Control::PushDown) {
@@ -120,12 +120,12 @@ TouchSample TouchControls::Consume() {
     sample.move_y -= 1.0f;
   }
 
-  sample.push_x = push_x_;
+  sample.push_forward = push_forward_;
+  sample.push_strafe = push_strafe_;
   sample.push_y = push_y_;
-  sample.push_z = push_z_;
-  push_x_ = 0;
+  push_forward_ = 0;
+  push_strafe_ = 0;
   push_y_ = 0;
-  push_z_ = 0;
   return sample;
 }
 
