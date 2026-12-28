@@ -43,21 +43,7 @@ void TouchControls::Pointer(const PointerEvent& event) {
         Find(control) != nullptr) {
       return;
     }
-    if (IsPush(control)) {
-      if (control == Control::PushLeft) {
-        push_strafe_ = -1;
-      } else if (control == Control::PushRight) {
-        push_strafe_ = 1;
-      } else if (control == Control::PushForward) {
-        push_forward_ = 1;
-      } else if (control == Control::PushBack) {
-        push_forward_ = -1;
-      } else if (control == Control::PushUp) {
-        push_y_ = 1;
-      } else if (control == Control::PushDown) {
-        push_y_ = -1;
-      }
-    }
+    (void)IsPush(control);
     ActivePointer pointer;
     pointer.id = event.id;
     pointer.control = control;
@@ -120,12 +106,21 @@ TouchSample TouchControls::Consume() {
     sample.move_y -= 1.0f;
   }
 
-  sample.push_forward = push_forward_;
-  sample.push_strafe = push_strafe_;
-  sample.push_y = push_y_;
-  push_forward_ = 0;
-  push_strafe_ = 0;
-  push_y_ = 0;
+  if (Find(Control::PushLeft) != nullptr) {
+    sample.push_strafe = -1;
+  } else if (Find(Control::PushRight) != nullptr) {
+    sample.push_strafe = 1;
+  }
+  if (Find(Control::PushForward) != nullptr) {
+    sample.push_forward = 1;
+  } else if (Find(Control::PushBack) != nullptr) {
+    sample.push_forward = -1;
+  }
+  if (Find(Control::PushUp) != nullptr) {
+    sample.push_y = 1;
+  } else if (Find(Control::PushDown) != nullptr) {
+    sample.push_y = -1;
+  }
   return sample;
 }
 

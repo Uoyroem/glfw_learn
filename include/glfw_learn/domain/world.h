@@ -10,7 +10,7 @@ namespace glfw_learn::domain {
 
 class World {
  public:
-  std::optional<VoxelId> AddVoxel(Vec3i origin, int size, FaceProps fill);
+  std::optional<VoxelId> AddVoxel(Vec3i origin, int level, FaceProps fill);
   bool RemoveVoxel(VoxelId id);
   bool SetFace(VoxelId id, FaceDir face, FaceProps props);
   bool SetEditGrid(int size);

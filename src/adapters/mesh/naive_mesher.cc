@@ -8,57 +8,108 @@
 namespace glfw_learn::adapters {
 namespace {
 
-constexpr int kCoverageStep = domain::kMinVoxelSize;
+struct FaceRect {
+  int u0 = 0;
+  int v0 = 0;
+  int u1 = 0;
+  int v1 = 0;
+};
 
-domain::Vec3i FaceProbe(const domain::Voxel& voxel, domain::FaceDir face, int u,
-                        int v) {
+bool Intersect(const FaceRect& a, const FaceRect& b, FaceRect& hit) {
+  hit.u0 = std::max(a.u0, b.u0);
+  hit.v0 = std::max(a.v0, b.v0);
+  hit.u1 = std::min(a.u1, b.u1);
+  hit.v1 = std::min(a.v1, b.v1);
+  return hit.u0 < hit.u1 && hit.v0 < hit.v1;
+}
+
+void Subtract(const FaceRect& src, const FaceRect& cut, std::vector<FaceRect>& out) {
+  FaceRect hit;
+  if (!Intersect(src, cut, hit)) {
+    out.push_back(src);
+    return;
+  }
+  if (src.u0 < hit.u0) {
+    out.push_back(FaceRect{src.u0, src.v0, hit.u0, src.v1});
+  }
+  if (hit.u1 < src.u1) {
+    out.push_back(FaceRect{hit.u1, src.v0, src.u1, src.v1});
+  }
+  if (src.v0 < hit.v0) {
+    out.push_back(FaceRect{hit.u0, src.v0, hit.u1, hit.v0});
+  }
+  if (hit.v1 < src.v1) {
+    out.push_back(FaceRect{hit.u0, hit.v1, hit.u1, src.v1});
+  }
+}
+
+FaceRect FaceBounds(const domain::Voxel& voxel, domain::FaceDir face) {
   const domain::Aabb bounds = voxel.Bounds();
   switch (face) {
     case domain::FaceDir::Front:
-      return {u, v, bounds.max.z};
     case domain::FaceDir::Back:
-      return {u, v, bounds.min.z - 1};
+      return FaceRect{bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y};
     case domain::FaceDir::Top:
-      return {u, bounds.max.y, v};
     case domain::FaceDir::Bottom:
-      return {u, bounds.min.y - 1, v};
+      return FaceRect{bounds.min.x, bounds.min.z, bounds.max.x, bounds.max.z};
     case domain::FaceDir::Right:
-      return {bounds.max.x, u, v};
     case domain::FaceDir::Left:
-      return {bounds.min.x - 1, u, v};
+      return FaceRect{bounds.min.y, bounds.min.z, bounds.max.y, bounds.max.z};
   }
   return {};
 }
 
-void FaceAxes(const domain::Voxel& voxel, domain::FaceDir face, int& u0, int& v0) {
+bool NeighborCover(const domain::Voxel& voxel, domain::FaceDir face,
+                   const domain::Voxel& other, FaceRect& covered) {
+  const domain::Aabb self = voxel.Bounds();
+  const domain::Aabb box = other.Bounds();
+  int plane = 0;
+  FaceRect projection;
   switch (face) {
     case domain::FaceDir::Front:
+      plane = self.max.z;
+      if (box.min.z > plane || box.max.z <= plane) {
+        return false;
+      }
+      projection = FaceRect{box.min.x, box.min.y, box.max.x, box.max.y};
+      break;
     case domain::FaceDir::Back:
-      u0 = voxel.origin.x;
-      v0 = voxel.origin.y;
+      plane = self.min.z - 1;
+      if (box.min.z > plane || box.max.z <= plane) {
+        return false;
+      }
+      projection = FaceRect{box.min.x, box.min.y, box.max.x, box.max.y};
       break;
     case domain::FaceDir::Top:
+      plane = self.max.y;
+      if (box.min.y > plane || box.max.y <= plane) {
+        return false;
+      }
+      projection = FaceRect{box.min.x, box.min.z, box.max.x, box.max.z};
+      break;
     case domain::FaceDir::Bottom:
-      u0 = voxel.origin.x;
-      v0 = voxel.origin.z;
+      plane = self.min.y - 1;
+      if (box.min.y > plane || box.max.y <= plane) {
+        return false;
+      }
+      projection = FaceRect{box.min.x, box.min.z, box.max.x, box.max.z};
       break;
     case domain::FaceDir::Right:
+      plane = self.max.x;
+      if (box.min.x > plane || box.max.x <= plane) {
+        return false;
+      }
+      projection = FaceRect{box.min.y, box.min.z, box.max.y, box.max.z};
+      break;
     case domain::FaceDir::Left:
-      u0 = voxel.origin.y;
-      v0 = voxel.origin.z;
+      plane = self.min.x - 1;
+      if (box.min.x > plane || box.max.x <= plane) {
+        return false;
+      }
+      projection = FaceRect{box.min.y, box.min.z, box.max.y, box.max.z};
       break;
   }
-}
-
-bool CellCovered(const domain::Voxel& voxel, domain::FaceDir face, int u, int v,
-                 const std::vector<domain::Voxel>& snapshot) {
-  const domain::Vec3i probe = FaceProbe(voxel, face, u, v);
-  for (const domain::Voxel& other : snapshot) {
-    if (other.id != voxel.id && domain::Contains(other.Bounds(), probe)) {
-      return true;
-    }
-  }
-  return false;
+  return Intersect(FaceBounds(voxel, face), projection, covered);
 }
 
 void FaceShade(domain::FaceDir face, float& shade) {
@@ -93,8 +144,9 @@ void EmitQuad(application::SectionMesh& mesh, const domain::Voxel& voxel,
   const float x0 = static_cast<float>(voxel.origin.x);
   const float y0 = static_cast<float>(voxel.origin.y);
   const float z0 = static_cast<float>(voxel.origin.z);
-  const float x1 = static_cast<float>(voxel.origin.x + voxel.size);
-  const float y1 = static_cast<float>(voxel.origin.y + voxel.size);
+  const int extent = voxel.Extent();
+  const float x1 = static_cast<float>(voxel.origin.x + extent);
+  const float y1 = static_cast<float>(voxel.origin.y + extent);
   const float fu0 = static_cast<float>(u0);
   const float fv0 = static_cast<float>(v0);
   const float fu1 = static_cast<float>(u1);
@@ -103,10 +155,10 @@ void EmitQuad(application::SectionMesh& mesh, const domain::Voxel& voxel,
   application::MeshVertex corners[4]{};
   switch (face) {
     case domain::FaceDir::Front:
-      corners[0] = {fu0, fv0, static_cast<float>(voxel.origin.z + voxel.size), r, g, b};
-      corners[1] = {fu1, fv0, static_cast<float>(voxel.origin.z + voxel.size), r, g, b};
-      corners[2] = {fu1, fv1, static_cast<float>(voxel.origin.z + voxel.size), r, g, b};
-      corners[3] = {fu0, fv1, static_cast<float>(voxel.origin.z + voxel.size), r, g, b};
+      corners[0] = {fu0, fv0, static_cast<float>(voxel.origin.z + extent), r, g, b};
+      corners[1] = {fu1, fv0, static_cast<float>(voxel.origin.z + extent), r, g, b};
+      corners[2] = {fu1, fv1, static_cast<float>(voxel.origin.z + extent), r, g, b};
+      corners[3] = {fu0, fv1, static_cast<float>(voxel.origin.z + extent), r, g, b};
       break;
     case domain::FaceDir::Back:
       corners[0] = {fu1, fv0, z0, r, g, b};
@@ -149,61 +201,28 @@ void EmitQuad(application::SectionMesh& mesh, const domain::Voxel& voxel,
 void EmitVisibleFace(application::SectionMesh& mesh, const domain::Voxel& voxel,
                      domain::FaceDir face,
                      const std::vector<domain::Voxel>& snapshot) {
-  int u0 = 0;
-  int v0 = 0;
-  FaceAxes(voxel, face, u0, v0);
-  const int cells = std::max(1, voxel.size / kCoverageStep);
-  std::vector<char> covered(static_cast<std::size_t>(cells * cells), 0);
-
-  for (int v = 0; v < cells; ++v) {
-    for (int u = 0; u < cells; ++u) {
-      covered[static_cast<std::size_t>(v * cells + u)] = static_cast<char>(
-          CellCovered(voxel, face, u0 + u * kCoverageStep, v0 + v * kCoverageStep,
-                      snapshot));
+  std::vector<FaceRect> visible{FaceBounds(voxel, face)};
+  for (const domain::Voxel& other : snapshot) {
+    if (other.id == voxel.id) {
+      continue;
+    }
+    FaceRect covered;
+    if (!NeighborCover(voxel, face, other, covered)) {
+      continue;
+    }
+    std::vector<FaceRect> next;
+    next.reserve(visible.size() + 3);
+    for (const FaceRect& rect : visible) {
+      Subtract(rect, covered, next);
+    }
+    visible.swap(next);
+    if (visible.empty()) {
+      return;
     }
   }
 
-  std::vector<char> used(covered.size(), 0);
-  for (int v = 0; v < cells; ++v) {
-    for (int u = 0; u < cells; ++u) {
-      const std::size_t index = static_cast<std::size_t>(v * cells + u);
-      if (covered[index] || used[index]) {
-        continue;
-      }
-
-      int width = 1;
-      while (u + width < cells &&
-             !covered[static_cast<std::size_t>(v * cells + u + width)] &&
-             !used[static_cast<std::size_t>(v * cells + u + width)]) {
-        ++width;
-      }
-
-      int height = 1;
-      bool can_grow = true;
-      while (can_grow && v + height < cells) {
-        for (int du = 0; du < width; ++du) {
-          const std::size_t next =
-              static_cast<std::size_t>((v + height) * cells + u + du);
-          if (covered[next] || used[next]) {
-            can_grow = false;
-            break;
-          }
-        }
-        if (can_grow) {
-          ++height;
-        }
-      }
-
-      for (int dv = 0; dv < height; ++dv) {
-        for (int du = 0; du < width; ++du) {
-          used[static_cast<std::size_t>((v + dv) * cells + u + du)] = 1;
-        }
-      }
-
-      EmitQuad(mesh, voxel, face, u0 + u * kCoverageStep, v0 + v * kCoverageStep,
-               u0 + (u + width) * kCoverageStep,
-               v0 + (v + height) * kCoverageStep);
-    }
+  for (const FaceRect& rect : visible) {
+    EmitQuad(mesh, voxel, face, rect.u0, rect.v0, rect.u1, rect.v1);
   }
 }
 

@@ -5,11 +5,14 @@
 
 namespace glfw_learn::domain {
 
-// Finest voxel / physics step. Subdivision cannot go below this.
+// Size code is a power of two. Level 1 is size 2, level 2 is size 4, and so on.
+// A larger size code is a smaller voxel: extent = kGridResolution / size.
 inline constexpr int kMinVoxelSize = 2;
-// Largest voxel and edit-grid size. Raise to 8192 when the world needs it.
+// Grid resolution and finest size code. Raise to 8192 when the world needs it.
 inline constexpr int kMaxVoxelSize = 4096;
-inline constexpr int kGridStep = kMinVoxelSize;
+inline constexpr int kGridResolution = kMaxVoxelSize;
+// One unit of the 4096 grid. Small steps make movement look smooth.
+inline constexpr int kGridStep = 1;
 
 struct Vec3i {
   int x = 0;
@@ -73,6 +76,18 @@ inline bool IsPowerOfTwoSize(int size) {
          (size & (size - 1)) == 0;
 }
 
+inline int SizeCodeFromLevel(int level) {
+  if (level < 1 || level > 30) {
+    return 0;
+  }
+  const int size = 1 << level;
+  return IsPowerOfTwoSize(size) ? size : 0;
+}
+
+inline int VoxelExtent(int size) {
+  return IsPowerOfTwoSize(size) ? kGridResolution / size : 0;
+}
+
 inline bool IsAligned(Vec3i origin, int size) {
   return size > 0 && origin.x % size == 0 && origin.y % size == 0 &&
          origin.z % size == 0;
@@ -94,8 +109,12 @@ struct Voxel {
   int size = 2;
   FaceProps faces[kFaceCount]{};
 
+  int Extent() const { return VoxelExtent(size); }
+
   Aabb Bounds() const {
-    return Aabb{origin, Vec3i{origin.x + size, origin.y + size, origin.z + size}};
+    const int extent = Extent();
+    return Aabb{origin,
+                Vec3i{origin.x + extent, origin.y + extent, origin.z + extent}};
   }
 };
 

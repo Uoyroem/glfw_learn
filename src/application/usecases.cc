@@ -10,7 +10,7 @@ void CreateDemoWorld::Execute() {
       fill.r = static_cast<std::uint8_t>((i * 17 + j * 9) % 40);
       fill.g = static_cast<std::uint8_t>(170 + (i * 13 + j * 7) % 80);
       fill.b = static_cast<std::uint8_t>((i * 5 + j * 11) % 30);
-      world.AddVoxel(domain::Vec3i{i * 2, 0, j * 2}, 2, fill);
+      world.AddVoxel(domain::Vec3i{i * 2048, 0, j * 2048}, 1, fill);
     }
   }
 
@@ -18,22 +18,21 @@ void CreateDemoWorld::Execute() {
   big.r = 40;
   big.g = 120;
   big.b = 220;
-  world.AddVoxel(domain::Vec3i{20, 0, 0}, 4, big);
+  world.AddVoxel(domain::Vec3i{20480, 0, 0}, 1, big);
 
   domain::FaceProps cap;
   cap.r = 220;
   cap.g = 180;
   cap.b = 40;
-  world.AddVoxel(domain::Vec3i{20, 4, 0}, 2, cap);
-  world.AddVoxel(domain::Vec3i{22, 4, 0}, 2, cap);
+  world.AddVoxel(domain::Vec3i{20480, 2048, 0}, 1, cap);
 
   domain::FaceProps crate;
   crate.r = 210;
   crate.g = 90;
   crate.b = 40;
-  world.AddVoxel(domain::Vec3i{8, 2, 8}, 2, crate);
-  world.AddVoxel(domain::Vec3i{12, 2, 10}, 2, crate);
-  world.AddVoxel(domain::Vec3i{12, 4, 10}, 2, crate);
+  world.AddVoxel(domain::Vec3i{8192, 2048, 8192}, 1, crate);
+  world.AddVoxel(domain::Vec3i{12288, 2048, 10240}, 1, crate);
+  world.AddVoxel(domain::Vec3i{12288, 4096, 10240}, 1, crate);
 }
 
 bool PaintVoxelFace::Execute(domain::VoxelId id, domain::FaceDir face,

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 
@@ -34,25 +35,32 @@ int main() {
          "size above the max is rejected");
   Expect(domain::kMaxVoxelSize == 4096, "default max voxel size is 4096");
 
-  const auto big = world.AddVoxel(domain::Vec3i{0, 0, 0}, 4, {});
-  Expect(big.has_value(), "aligned size-4 voxel is created");
+  Expect(domain::SizeCodeFromLevel(1) == 2, "level 1 becomes size 2");
+  Expect(domain::SizeCodeFromLevel(2) == 4, "level 2 becomes size 4");
+  Expect(domain::SizeCodeFromLevel(3) == 8, "level 3 becomes size 8");
+  Expect(domain::VoxelExtent(2) == 2048, "size 2 is the larger voxel");
+  Expect(domain::VoxelExtent(4) == 1024, "size 4 is half of size 2");
+
+  const auto big = world.AddVoxel(domain::Vec3i{0, 0, 0}, 2, {});
+  Expect(big.has_value(), "aligned level-2 voxel is created");
+  Expect(world.Find(*big)->size == 4, "level 2 stores size 4");
   Expect(world.OccupantAt(domain::Vec3i{3, 3, 3}) != nullptr,
-         "size-4 voxel occupies its volume");
-  Expect(!world.AddVoxel(domain::Vec3i{2, 0, 0}, 2, {}).has_value(),
-         "size-2 voxel cannot overlap a size-4 voxel");
+         "level-2 voxel occupies its volume");
+  Expect(!world.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {}).has_value(),
+         "level-1 voxel cannot overlap a level-2 voxel");
 
   domain::World split_space;
   int placed = 0;
-  for (int z = 0; z < 4; z += 2) {
-    for (int y = 0; y < 4; y += 2) {
-      for (int x = 0; x < 4; x += 2) {
+  for (int z = 0; z < 2048; z += 1024) {
+    for (int y = 0; y < 2048; y += 1024) {
+      for (int x = 0; x < 2048; x += 1024) {
         if (split_space.AddVoxel(domain::Vec3i{x, y, z}, 2, {})) {
           ++placed;
         }
       }
     }
   }
-  Expect(placed == 8, "size-4 volume holds 8 voxels of size 2");
+  Expect(placed == 8, "level-1 volume holds 8 voxels of level 2");
 
   domain::FaceProps red;
   red.r = 255;
@@ -75,17 +83,17 @@ int main() {
   Expect(mesh.indices.size() % 3 == 0, "mesh indices form triangles");
 
   domain::World mixed;
-  mixed.AddVoxel(domain::Vec3i{0, 0, 0}, 4, {});
-  mixed.AddVoxel(domain::Vec3i{4, 0, 0}, 2, {});
+  mixed.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  mixed.AddVoxel(domain::Vec3i{2048, 0, 0}, 2, {});
   const auto mixed_snapshot = mixed.All();
   const auto mixed_mesh =
       mesher.Build(application::SectionId{0, 0, 0}, mixed_snapshot);
   const auto mixed_quads = mixed_mesh.indices.size() / 6;
 
   domain::World isolated_big;
-  isolated_big.AddVoxel(domain::Vec3i{0, 0, 0}, 4, {});
+  isolated_big.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
   domain::World isolated_small;
-  isolated_small.AddVoxel(domain::Vec3i{4, 0, 0}, 2, {});
+  isolated_small.AddVoxel(domain::Vec3i{2048, 0, 0}, 2, {});
   const auto isolated_quads =
       mesher.Build(application::SectionId{0, 0, 0}, isolated_big.All())
           .indices.size() /
@@ -99,8 +107,8 @@ int main() {
     bool on_contact_patch = true;
     for (int corner = 0; corner < 6; ++corner) {
       const auto& vertex = mixed_mesh.vertices[mixed_mesh.indices[i + corner]];
-      if (vertex.x != 4.0f || vertex.y < 0.0f || vertex.y > 2.0f ||
-          vertex.z < 0.0f || vertex.z > 2.0f) {
+      if (vertex.x != 2048.0f || vertex.y < 0.0f || vertex.y > 1024.0f ||
+          vertex.z < 0.0f || vertex.z > 1024.0f) {
         on_contact_patch = false;
         break;
       }
@@ -111,10 +119,10 @@ int main() {
          "mixed-size contact patch is not emitted");
 
   domain::World covered_side;
-  covered_side.AddVoxel(domain::Vec3i{0, 0, 0}, 4, {});
-  for (int z = 0; z < 4; z += 2) {
-    for (int y = 0; y < 4; y += 2) {
-      covered_side.AddVoxel(domain::Vec3i{4, y, z}, 2, {});
+  covered_side.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  for (int z = 0; z < 2048; z += 1024) {
+    for (int y = 0; y < 2048; y += 1024) {
+      covered_side.AddVoxel(domain::Vec3i{2048, y, z}, 2, {});
     }
   }
   const auto covered_quads =
@@ -124,62 +132,127 @@ int main() {
   Expect(covered_quads == 17,
          "fully covered mixed-size side hides the large face");
 
+  domain::World shifted;
+  shifted.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  const auto shifted_neighbor = shifted.AddVoxel(domain::Vec3i{2048, 0, 0}, 2, {});
+  Expect(shifted_neighbor.has_value() &&
+             shifted.Push(*shifted_neighbor, domain::Vec3i{0, 1, 0}),
+         "small neighbor can slide by one grid unit");
+  const auto shifted_mesh =
+      mesher.Build(application::SectionId{0, 0, 0}, shifted.All());
+  bool covered_point_visible = false;
+  bool open_point_visible = false;
+  for (std::size_t i = 0; i + 5 < shifted_mesh.indices.size(); i += 6) {
+    const auto& a = shifted_mesh.vertices[shifted_mesh.indices[i]];
+    const auto& b = shifted_mesh.vertices[shifted_mesh.indices[i + 1]];
+    const auto& c = shifted_mesh.vertices[shifted_mesh.indices[i + 2]];
+    const auto& d = shifted_mesh.vertices[shifted_mesh.indices[i + 5]];
+    if (a.x != 2048.0f || b.x != 2048.0f || c.x != 2048.0f || d.x != 2048.0f) {
+      continue;
+    }
+    const float ymin = std::min(std::min(a.y, b.y), std::min(c.y, d.y));
+    const float ymax = std::max(std::max(a.y, b.y), std::max(c.y, d.y));
+    const float zmin = std::min(std::min(a.z, b.z), std::min(c.z, d.z));
+    const float zmax = std::max(std::max(a.z, b.z), std::max(c.z, d.z));
+    covered_point_visible =
+        covered_point_visible ||
+        (10.0f > ymin && 10.0f < ymax && 10.0f > zmin && 10.0f < zmax);
+    open_point_visible =
+        open_point_visible ||
+        (1500.0f > ymin && 1500.0f < ymax && 10.0f > zmin && 10.0f < zmax);
+  }
+  Expect(!covered_point_visible,
+         "face culling follows a neighbor that moved off the coarse cell");
+  Expect(open_point_visible,
+         "the uncovered part of a shifted face stays visible");
+
+  domain::World fine;
+  fine.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  fine.AddVoxel(domain::Vec3i{2048, 16, 16}, 12, {});
+  const auto fine_mesh =
+      mesher.Build(application::SectionId{0, 0, 0}, fine.All());
+  Expect(fine_mesh.indices.size() / 6 < 32,
+         "a finest voxel does not explode the large-face mesh");
+  bool fine_patch_visible = false;
+  bool beside_fine_visible = false;
+  for (std::size_t i = 0; i + 5 < fine_mesh.indices.size(); i += 6) {
+    const auto& a = fine_mesh.vertices[fine_mesh.indices[i]];
+    const auto& b = fine_mesh.vertices[fine_mesh.indices[i + 1]];
+    const auto& c = fine_mesh.vertices[fine_mesh.indices[i + 2]];
+    const auto& d = fine_mesh.vertices[fine_mesh.indices[i + 5]];
+    if (a.x != 2048.0f || b.x != 2048.0f || c.x != 2048.0f || d.x != 2048.0f) {
+      continue;
+    }
+    const float ymin = std::min(std::min(a.y, b.y), std::min(c.y, d.y));
+    const float ymax = std::max(std::max(a.y, b.y), std::max(c.y, d.y));
+    const float zmin = std::min(std::min(a.z, b.z), std::min(c.z, d.z));
+    const float zmax = std::max(std::max(a.z, b.z), std::max(c.z, d.z));
+    fine_patch_visible =
+        fine_patch_visible ||
+        (16.5f > ymin && 16.5f < ymax && 16.5f > zmin && 16.5f < zmax);
+    beside_fine_visible =
+        beside_fine_visible ||
+        (18.0f > ymin && 18.0f < ymax && 16.5f > zmin && 16.5f < zmax);
+  }
+  Expect(!fine_patch_visible, "finest voxel hides only its own face patch");
+  Expect(beside_fine_visible, "face beside a finest voxel stays visible");
+
   domain::World oversized;
-  Expect(!oversized
-              .AddVoxel(domain::Vec3i{0, 0, 0}, domain::kMaxVoxelSize * 2, {})
-              .has_value(),
-         "voxel larger than the max grid size is rejected");
-  Expect(oversized.AddVoxel(domain::Vec3i{0, 0, 0}, domain::kMaxVoxelSize, {})
-             .has_value(),
-         "voxel of the max grid size is created");
-  Expect(!oversized.SetEditGrid(domain::kMaxVoxelSize * 2),
-         "edit grid cannot exceed the max size");
-  Expect(oversized.SetEditGrid(domain::kMaxVoxelSize),
-         "edit grid can use the max size");
+  Expect(!oversized.AddVoxel(domain::Vec3i{0, 0, 0}, 13, {}).has_value(),
+         "level above the max grid size is rejected");
+  Expect(oversized.AddVoxel(domain::Vec3i{0, 0, 0}, 12, {}).has_value(),
+         "level of the max grid size is created");
+  Expect(oversized.Find(1)->Extent() == 1,
+         "max size code is the smallest voxel");
+  Expect(!oversized.SetEditGrid(13), "edit grid cannot exceed the max size");
+  Expect(oversized.SetEditGrid(12), "edit grid can use the max size");
 
   domain::World sliding;
-  const auto slider = sliding.AddVoxel(domain::Vec3i{0, 0, 0}, 4, {});
-  Expect(slider.has_value(), "size-4 voxel is created for sliding");
+  const auto slider = sliding.AddVoxel(domain::Vec3i{0, 0, 0}, 2, {});
+  Expect(slider.has_value(), "level-2 voxel is created for sliding");
   Expect(sliding.Push(*slider, domain::Vec3i{domain::kGridStep, 0, 0}),
          "voxel moves by one grid step");
   Expect(sliding.Find(*slider)->origin.x == domain::kGridStep,
          "moved voxel stays on the grid");
-  Expect(!sliding.Push(*slider, domain::Vec3i{1, 0, 0}),
-         "sub-grid step is rejected");
+  Expect(!sliding.Push(*slider, domain::Vec3i{0, 0, 0}),
+         "zero step is rejected");
   Expect(!sliding.Push(
              *slider, domain::Vec3i{domain::kGridStep, domain::kGridStep, 0}),
          "diagonal step is rejected");
 
   domain::World pushing;
-  const auto first = pushing.AddVoxel(domain::Vec3i{0, 0, 0}, 2, {});
-  const auto second = pushing.AddVoxel(domain::Vec3i{2, 0, 0}, 2, {});
-  const auto third = pushing.AddVoxel(domain::Vec3i{4, 0, 0}, 2, {});
+  const auto first = pushing.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  const auto second = pushing.AddVoxel(domain::Vec3i{2048, 0, 0}, 1, {});
+  const auto third = pushing.AddVoxel(domain::Vec3i{4096, 0, 0}, 1, {});
   Expect(first && second && third, "push chain voxels are created");
   Expect(pushing.Push(*first, domain::Vec3i{domain::kGridStep, 0, 0}),
          "push moves a blocked chain");
-  Expect(pushing.Find(*first)->origin.x == 2, "pusher advances one step");
-  Expect(pushing.Find(*second)->origin.x == 4, "middle voxel is pushed");
-  Expect(pushing.Find(*third)->origin.x == 6, "last voxel is pushed");
+  Expect(pushing.Find(*first)->origin.x == 1, "pusher advances one step");
+  Expect(pushing.Find(*second)->origin.x == 2049, "middle voxel is pushed");
+  Expect(pushing.Find(*third)->origin.x == 4097, "last voxel is pushed");
   Expect(pushing.Overlapping(pushing.Find(*first)->Bounds()).size() == 1,
          "pushed voxels do not overlap");
 
   domain::World falling;
-  const auto floater = falling.AddVoxel(domain::Vec3i{0, 4, 0}, 2, {});
+  const auto floater = falling.AddVoxel(domain::Vec3i{0, 2048, 0}, 1, {});
   Expect(floater.has_value(), "floating voxel is created");
   Expect(falling.StepGravity() == 1, "unsupported voxel falls one grid step");
-  Expect(falling.Find(*floater)->origin.y == 2,
+  Expect(falling.Find(*floater)->origin.y == 2047,
          "fallen voxel stays on the grid");
-  falling.StepGravity();
+  while (falling.Find(*floater)->origin.y > 0) {
+    falling.StepGravity();
+  }
   Expect(falling.Find(*floater)->origin.y == 0, "voxel falls onto the ground");
   Expect(falling.StepGravity() == 0, "grounded voxel does not fall through");
   Expect(!falling.Push(*floater, domain::Vec3i{0, -domain::kGridStep, 0}),
          "push into the ground is rejected");
 
   domain::World stacked;
-  stacked.AddVoxel(domain::Vec3i{0, 0, 0}, 2, {});
-  const auto top = stacked.AddVoxel(domain::Vec3i{0, 2, 0}, 2, {});
+  stacked.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  const auto top = stacked.AddVoxel(domain::Vec3i{0, 2048, 0}, 1, {});
   Expect(stacked.StepGravity() == 0, "supported voxel does not fall");
-  Expect(stacked.Find(*top)->origin.y == 2, "supported voxel keeps its height");
+  Expect(stacked.Find(*top)->origin.y == 2048,
+         "supported voxel keeps its height");
 
   adapters::TouchControls touch;
   touch.Resize(1000.0f, 500.0f);
@@ -266,7 +339,9 @@ int main() {
   touch.Pointer(push_press);
   const adapters::TouchSample pushed = touch.Consume();
   Expect(pushed.push_forward == 1, "forward button pushes away from the camera");
-  Expect(touch.Consume().push_forward == 0, "push button does not repeat");
+  Expect(touch.Consume().push_forward == 1, "held push button keeps pushing");
+  touch.Pointer(adapters::PointerEvent{4, adapters::PointerPhase::Up, push_x, push_y});
+  Expect(touch.Consume().push_forward == 0, "released push button stops");
 
   const domain::Vec3i look_neg_z =
       sandbox::HorizontalGridStep(0.0f, -1.0f, domain::kGridStep);

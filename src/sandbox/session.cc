@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <utility>
 
 #include "glfw_learn/application/usecases.h"
 #include "glfw_learn/domain/world.h"
@@ -12,9 +13,45 @@
 namespace glfw_learn::sandbox {
 namespace {
 
-constexpr float kPhysicsStepSeconds = 0.08f;
-constexpr float kPickDistance = 80.0f;
-constexpr float kPickStride = 0.2f;
+constexpr float kPickDistance = 80000.0f;
+constexpr float kPushUnitsPerSecond = 2048.0f;
+constexpr float kFallUnitsPerSecond = 4096.0f;
+constexpr float kCameraUnitsPerSecond =
+    3.0f * static_cast<float>(domain::kGridResolution);
+
+bool RayHitsAabb(float ox, float oy, float oz, float dx, float dy, float dz,
+                 const domain::Aabb& box, float max_distance, float& hit) {
+  float tmin = 0.0f;
+  float tmax = max_distance;
+  const float origin[3] = {ox, oy, oz};
+  const float direction[3] = {dx, dy, dz};
+  const float bounds_min[3] = {static_cast<float>(box.min.x),
+                               static_cast<float>(box.min.y),
+                               static_cast<float>(box.min.z)};
+  const float bounds_max[3] = {static_cast<float>(box.max.x),
+                               static_cast<float>(box.max.y),
+                               static_cast<float>(box.max.z)};
+  for (int axis = 0; axis < 3; ++axis) {
+    if (std::fabs(direction[axis]) < 1.0e-8f) {
+      if (origin[axis] < bounds_min[axis] || origin[axis] >= bounds_max[axis]) {
+        return false;
+      }
+      continue;
+    }
+    float t0 = (bounds_min[axis] - origin[axis]) / direction[axis];
+    float t1 = (bounds_max[axis] - origin[axis]) / direction[axis];
+    if (t0 > t1) {
+      std::swap(t0, t1);
+    }
+    tmin = std::max(tmin, t0);
+    tmax = std::min(tmax, t1);
+    if (tmin > tmax) {
+      return false;
+    }
+  }
+  hit = tmin;
+  return true;
+}
 
 std::optional<domain::VoxelId> PickVoxel(const domain::World& world,
                                          const Camera& camera) {
@@ -27,22 +64,17 @@ std::optional<domain::VoxelId> PickVoxel(const domain::World& world,
   camera.Position(px, py, pz);
   camera.Forward(fx, fy, fz);
 
-  for (float t = 0.0f; t <= kPickDistance; t += kPickStride) {
-    const domain::Vec3i cell{static_cast<int>(std::floor(px + fx * t)),
-                             static_cast<int>(std::floor(py + fy * t)),
-                             static_cast<int>(std::floor(pz + fz * t))};
-    if (const domain::Voxel* voxel = world.OccupantAt(cell)) {
-      return voxel->id;
+  std::optional<domain::VoxelId> best;
+  float best_hit = kPickDistance;
+  for (const domain::Voxel& voxel : world.All()) {
+    float hit = 0.0f;
+    if (RayHitsAabb(px, py, pz, fx, fy, fz, voxel.Bounds(), kPickDistance, hit) &&
+        hit < best_hit) {
+      best_hit = hit;
+      best = voxel.id;
     }
   }
-  return std::nullopt;
-}
-
-void PushAimed(application::PushVoxel& push, std::optional<domain::VoxelId> id,
-               int axis, domain::Vec3i delta) {
-  if (id.has_value() && axis != 0) {
-    push.Execute(*id, delta);
-  }
+  return best;
 }
 
 }  // namespace
@@ -60,11 +92,12 @@ void RunSession(application::IWorldStore& store,
   const int initial_height = host.Height() > 0 ? host.Height() : 1;
   const float aspect = static_cast<float>(std::max(host.Width(), 1)) /
                        static_cast<float>(initial_height);
-  Camera camera(aspect, 12.0f, 0.12f);
+  Camera camera(aspect, kCameraUnitsPerSecond, 0.12f);
 
   float last_time = host.TimeSeconds();
   bool painted = false;
-  float physics_accum = 0.0f;
+  float push_accum = 0.0f;
+  float fall_accum = 0.0f;
 
   while (!host.ShouldClose()) {
     if (!host.CanDraw()) {
@@ -109,39 +142,51 @@ void RunSession(application::IWorldStore& store,
 
     const std::optional<domain::VoxelId> looked =
         PickVoxel(store.GetWorld(), camera);
-    const int step = domain::kGridStep;
-    PushAimed(push, looked, input.push_x,
-              domain::Vec3i{input.push_x * step, 0, 0});
-    PushAimed(push, looked, input.push_y, domain::Vec3i{0, input.push_y * step, 0});
-    PushAimed(push, looked, input.push_z,
-              domain::Vec3i{0, 0, input.push_z * step});
-    if (looked.has_value() && input.push_forward != 0) {
-      float fx = 0;
-      float fy = 0;
-      float fz = 0;
-      camera.Forward(fx, fy, fz);
-      domain::Vec3i delta = HorizontalGridStep(fx, fz, step);
-      if (input.push_forward < 0) {
-        delta = domain::Vec3i{-delta.x, -delta.y, -delta.z};
-      }
-      push.Execute(*looked, delta);
+    const bool pushing = looked.has_value() &&
+                         (input.push_x != 0 || input.push_y != 0 ||
+                          input.push_z != 0 || input.push_forward != 0 ||
+                          input.push_strafe != 0);
+    if (pushing) {
+      push_accum += kPushUnitsPerSecond * delta_time;
+    } else {
+      push_accum = 0.0f;
     }
-    if (looked.has_value() && input.push_strafe != 0) {
-      float rx = 0;
-      float ry = 0;
-      float rz = 0;
-      camera.Right(rx, ry, rz);
-      domain::Vec3i delta = HorizontalGridStep(rx, rz, step);
-      if (input.push_strafe < 0) {
-        delta = domain::Vec3i{-delta.x, -delta.y, -delta.z};
+    while (looked.has_value() && push_accum >= 1.0f) {
+      const int step = domain::kGridStep;
+      if (input.push_x != 0) {
+        push.Execute(*looked, domain::Vec3i{input.push_x * step, 0, 0});
+      } else if (input.push_y != 0) {
+        push.Execute(*looked, domain::Vec3i{0, input.push_y * step, 0});
+      } else if (input.push_z != 0) {
+        push.Execute(*looked, domain::Vec3i{0, 0, input.push_z * step});
+      } else if (input.push_forward != 0) {
+        float fx = 0;
+        float fy = 0;
+        float fz = 0;
+        camera.Forward(fx, fy, fz);
+        domain::Vec3i delta = HorizontalGridStep(fx, fz, step);
+        if (input.push_forward < 0) {
+          delta = domain::Vec3i{-delta.x, -delta.y, -delta.z};
+        }
+        push.Execute(*looked, delta);
+      } else if (input.push_strafe != 0) {
+        float rx = 0;
+        float ry = 0;
+        float rz = 0;
+        camera.Right(rx, ry, rz);
+        domain::Vec3i delta = HorizontalGridStep(rx, rz, step);
+        if (input.push_strafe < 0) {
+          delta = domain::Vec3i{-delta.x, -delta.y, -delta.z};
+        }
+        push.Execute(*looked, delta);
       }
-      push.Execute(*looked, delta);
+      push_accum -= 1.0f;
     }
 
-    physics_accum += delta_time;
-    while (physics_accum >= kPhysicsStepSeconds) {
+    fall_accum += kFallUnitsPerSecond * delta_time;
+    while (fall_accum >= 1.0f) {
       physics.Execute();
-      physics_accum -= kPhysicsStepSeconds;
+      fall_accum -= 1.0f;
     }
 
     sync.Execute();

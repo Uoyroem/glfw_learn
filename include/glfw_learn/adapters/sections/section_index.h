@@ -4,7 +4,7 @@
 
 namespace glfw_learn::adapters {
 
-inline constexpr int kSectionSize = 64;
+inline constexpr int kSectionSize = 65536;
 
 class SectionIndex final : public application::ISectionIndex {
  public:
