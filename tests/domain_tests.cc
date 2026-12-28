@@ -343,6 +343,139 @@ int main() {
   touch.Pointer(adapters::PointerEvent{4, adapters::PointerPhase::Up, push_x, push_y});
   Expect(touch.Consume().push_forward == 0, "released push button stops");
 
+  domain::World splitting;
+  domain::FaceProps painted;
+  painted.r = 12;
+  painted.g = 34;
+  painted.b = 56;
+  const auto whole = splitting.AddVoxel(domain::Vec3i{0, 0, 0}, 1, painted);
+  Expect(whole.has_value(), "voxel for split is created");
+  domain::FaceProps painted_top = painted;
+  painted_top.r = 200;
+  Expect(splitting.SetFace(*whole, domain::FaceDir::Top, painted_top),
+         "top face can be painted before split");
+  const auto shards = splitting.Split(*whole);
+  Expect(shards.has_value() && shards->size() == 8, "split makes eight children");
+  Expect(splitting.Find(*whole) == nullptr, "split removes the parent voxel");
+  Expect(splitting.All().size() == 8, "split leaves only the children");
+  bool children_fit = shards.has_value();
+  bool top_kept = shards.has_value();
+  if (shards.has_value()) {
+    for (const domain::VoxelId child_id : *shards) {
+      const domain::Voxel* child = splitting.Find(child_id);
+      children_fit = children_fit && child != nullptr && child->size == 4 &&
+                     child->Extent() == 1024 &&
+                     domain::Contains(
+                         domain::Aabb{domain::Vec3i{0, 0, 0},
+                                      domain::Vec3i{2048, 2048, 2048}},
+                         child->origin);
+      if (child != nullptr) {
+        top_kept = top_kept &&
+                   child->faces[static_cast<int>(domain::FaceDir::Top)].r == 200 &&
+                   child->faces[static_cast<int>(domain::FaceDir::Bottom)].r == 12;
+      }
+    }
+  }
+  Expect(children_fit, "children fill the parent volume at half extent");
+  Expect(top_kept, "split copies the parent face colors onto the children");
+  Expect(splitting.OccupantAt(domain::Vec3i{1500, 1500, 1500}) != nullptr,
+         "split volume stays occupied");
+
+  const auto merged = shards.has_value() ? splitting.Merge(shards->front())
+                                         : std::optional<domain::VoxelId>{};
+  Expect(merged.has_value(), "eight matching children merge back");
+  Expect(splitting.All().size() == 1, "merge leaves one voxel");
+  Expect(merged.has_value() && splitting.Find(*merged)->size == 2,
+         "merged voxel returns to the parent size");
+  Expect(merged.has_value() && splitting.Find(*merged)->origin.x == 0 &&
+             splitting.Find(*merged)->origin.y == 0,
+         "merged voxel keeps the parent origin");
+  Expect(merged.has_value() &&
+             splitting.Find(*merged)->faces[static_cast<int>(domain::FaceDir::Top)]
+                     .r == 200,
+         "merged top face keeps the painted color");
+
+  domain::World gapped;
+  const auto gap_parent = gapped.AddVoxel(domain::Vec3i{0, 0, 0}, 2, {});
+  const auto gap_shards = gap_parent ? gapped.Split(*gap_parent)
+                                     : std::optional<std::vector<domain::VoxelId>>{};
+  Expect(gap_shards.has_value(), "level-2 voxel splits into level-3 children");
+  domain::VoxelId mover = 0;
+  if (gap_shards.has_value()) {
+    for (const domain::VoxelId child_id : *gap_shards) {
+      const domain::Voxel* child = gapped.Find(child_id);
+      if (child != nullptr && child->origin.x == 512 && child->origin.y == 512 &&
+          child->origin.z == 512) {
+        mover = child_id;
+      }
+    }
+  }
+  Expect(mover != 0 && gapped.Push(mover, domain::Vec3i{domain::kGridStep, 0, 0}),
+         "one child can slide out of the octet");
+  Expect(!gapped.Merge(mover).has_value(), "merge refuses a gap");
+
+  domain::World mismatched;
+  const auto mismatch_parent = mismatched.AddVoxel(domain::Vec3i{0, 0, 0}, 2, {});
+  const auto mismatch_shards =
+      mismatch_parent ? mismatched.Split(*mismatch_parent)
+                      : std::optional<std::vector<domain::VoxelId>>{};
+  Expect(mismatch_shards.has_value(), "mismatch case splits");
+  if (mismatch_shards.has_value()) {
+    domain::FaceProps other;
+    other.r = 9;
+    mismatched.SetFace(mismatch_shards->front(), domain::FaceDir::Left, other);
+  }
+  Expect(mismatch_shards.has_value() &&
+             !mismatched.Merge(mismatch_shards->front()).has_value(),
+         "merge refuses different outer face colors");
+
+  domain::World shifted_group;
+  const auto shifted_parent =
+      shifted_group.AddVoxel(domain::Vec3i{0, 0, 0}, 2, {});
+  Expect(shifted_parent.has_value() &&
+             shifted_group.Push(*shifted_parent, domain::Vec3i{1, 0, 0}),
+         "parent can move before split");
+  const auto shifted_shards =
+      shifted_parent ? shifted_group.Split(*shifted_parent)
+                     : std::optional<std::vector<domain::VoxelId>>{};
+  Expect(shifted_shards.has_value(), "moved voxel still splits");
+  bool shifted_origin = false;
+  if (shifted_shards.has_value()) {
+    for (const domain::VoxelId child_id : *shifted_shards) {
+      const domain::Voxel* child = shifted_group.Find(child_id);
+      shifted_origin = shifted_origin || (child != nullptr && child->origin.x == 1);
+    }
+  }
+  Expect(shifted_origin, "children keep the moved parent origin");
+  const auto shifted_merge =
+      shifted_shards.has_value() ? shifted_group.Merge(shifted_shards->front())
+                                 : std::optional<domain::VoxelId>{};
+  Expect(shifted_merge.has_value() &&
+             shifted_group.Find(*shifted_merge)->origin.x == 1,
+         "moved octet merges without snapping back");
+
+  domain::World finest;
+  const auto tiny = finest.AddVoxel(domain::Vec3i{0, 0, 0}, 12, {});
+  Expect(tiny.has_value() && !finest.Split(*tiny).has_value(),
+         "finest voxel cannot split");
+  domain::World largest;
+  const auto huge = largest.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  Expect(huge.has_value() && !largest.Merge(*huge).has_value(),
+         "largest voxel cannot merge past size 2");
+
+  adapters::MemoryWorldStore split_store;
+  application::SplitVoxel split_use(split_store);
+  application::MergeVoxel merge_use(split_store);
+  const auto stored = split_store.GetWorld().AddVoxel(domain::Vec3i{0, 0, 0}, 2, {});
+  const auto stored_shards =
+      stored ? split_use.Execute(*stored)
+             : std::optional<std::vector<domain::VoxelId>>{};
+  Expect(stored_shards.has_value() && stored_shards->size() == 8,
+         "split use case divides the voxel");
+  Expect(stored_shards.has_value() &&
+             merge_use.Execute(stored_shards->front()).has_value(),
+         "merge use case restores the voxel");
+
   const domain::Vec3i look_neg_z =
       sandbox::HorizontalGridStep(0.0f, -1.0f, domain::kGridStep);
   Expect(look_neg_z.x == 0 && look_neg_z.z == -domain::kGridStep,

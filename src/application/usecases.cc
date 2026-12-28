@@ -44,6 +44,15 @@ bool PushVoxel::Execute(domain::VoxelId id, domain::Vec3i delta) {
   return store_.GetWorld().Push(id, delta);
 }
 
+std::optional<std::vector<domain::VoxelId>> SplitVoxel::Execute(
+    domain::VoxelId id) {
+  return store_.GetWorld().Split(id);
+}
+
+std::optional<domain::VoxelId> MergeVoxel::Execute(domain::VoxelId id) {
+  return store_.GetWorld().Merge(id);
+}
+
 int StepVoxelPhysics::Execute() { return store_.GetWorld().StepGravity(); }
 
 void SyncPresentation::Execute() {

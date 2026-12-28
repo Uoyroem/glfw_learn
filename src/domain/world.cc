@@ -1,9 +1,54 @@
 #include "glfw_learn/domain/world.h"
 
 #include <algorithm>
+#include <array>
 #include <unordered_set>
 
 namespace glfw_learn::domain {
+namespace {
+
+bool SameFace(FaceProps a, FaceProps b) {
+  return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a &&
+         a.light == b.light;
+}
+
+bool FaceOnParentBoundary(const Voxel& child, const Voxel& parent, FaceDir face) {
+  const int extent = child.Extent();
+  switch (face) {
+    case FaceDir::Front:
+      return child.origin.z + extent == parent.origin.z + parent.Extent();
+    case FaceDir::Back:
+      return child.origin.z == parent.origin.z;
+    case FaceDir::Top:
+      return child.origin.y + extent == parent.origin.y + parent.Extent();
+    case FaceDir::Bottom:
+      return child.origin.y == parent.origin.y;
+    case FaceDir::Right:
+      return child.origin.x + extent == parent.origin.x + parent.Extent();
+    case FaceDir::Left:
+      return child.origin.x == parent.origin.x;
+  }
+  return false;
+}
+
+std::array<Vec3i, 8> OctetOrigins(Vec3i parent_origin, int child_extent) {
+  std::array<Vec3i, 8> origins{};
+  int index = 0;
+  for (int dy = 0; dy < 2; ++dy) {
+    for (int dz = 0; dz < 2; ++dz) {
+      for (int dx = 0; dx < 2; ++dx) {
+        origins[static_cast<std::size_t>(index)] =
+            Vec3i{parent_origin.x + dx * child_extent,
+                  parent_origin.y + dy * child_extent,
+                  parent_origin.z + dz * child_extent};
+        ++index;
+      }
+    }
+  }
+  return origins;
+}
+
+}  // namespace
 
 std::optional<VoxelId> World::AddVoxel(Vec3i origin, int level, FaceProps fill) {
   const int size = SizeCodeFromLevel(level);
@@ -112,6 +157,120 @@ bool World::Push(VoxelId id, Vec3i delta) {
   return true;
 }
 
+std::optional<std::vector<VoxelId>> World::Split(VoxelId id) {
+  const Voxel* found = Find(id);
+  if (found == nullptr) {
+    return std::nullopt;
+  }
+
+  const Voxel parent = *found;
+  const int child_extent = parent.Extent() / 2;
+  const int child_size = parent.size * 2;
+  if (child_extent <= 0 || !IsPowerOfTwoSize(child_size)) {
+    return std::nullopt;
+  }
+
+  std::vector<Voxel> children;
+  children.reserve(8);
+  for (const Vec3i origin : OctetOrigins(parent.origin, child_extent)) {
+    Voxel child;
+    child.origin = origin;
+    child.size = child_size;
+    for (int face = 0; face < kFaceCount; ++face) {
+      child.faces[face] = parent.faces[face];
+    }
+    children.push_back(child);
+  }
+
+  RemoveVoxel(parent.id);
+  std::vector<VoxelId> ids;
+  ids.reserve(children.size());
+  for (Voxel& child : children) {
+    ids.push_back(Insert(child));
+  }
+  return ids;
+}
+
+std::optional<VoxelId> World::Merge(VoxelId id) {
+  const Voxel* found = Find(id);
+  if (found == nullptr) {
+    return std::nullopt;
+  }
+
+  const Voxel seed = *found;
+  const int parent_size = seed.size / 2;
+  if (!IsPowerOfTwoSize(parent_size)) {
+    return std::nullopt;
+  }
+
+  const int child_extent = seed.Extent();
+  std::optional<Vec3i> parent_origin;
+  int matches = 0;
+  for (int dy = 0; dy < 2; ++dy) {
+    for (int dz = 0; dz < 2; ++dz) {
+      for (int dx = 0; dx < 2; ++dx) {
+        const Vec3i candidate{seed.origin.x - dx * child_extent,
+                              seed.origin.y - dy * child_extent,
+                              seed.origin.z - dz * child_extent};
+        bool complete = true;
+        for (const Vec3i origin : OctetOrigins(candidate, child_extent)) {
+          const Voxel* child = FindExact(origin, seed.size);
+          if (child == nullptr) {
+            complete = false;
+            break;
+          }
+        }
+        if (!complete) {
+          continue;
+        }
+        parent_origin = candidate;
+        ++matches;
+      }
+    }
+  }
+  if (matches != 1 || !parent_origin.has_value()) {
+    return std::nullopt;
+  }
+
+  Voxel parent;
+  parent.origin = *parent_origin;
+  parent.size = parent_size;
+  const std::array<Vec3i, 8> origins = OctetOrigins(parent.origin, child_extent);
+  std::array<const Voxel*, 8> children{};
+  for (std::size_t i = 0; i < origins.size(); ++i) {
+    children[i] = FindExact(origins[i], seed.size);
+    if (children[i] == nullptr) {
+      return std::nullopt;
+    }
+  }
+
+  for (int face = 0; face < kFaceCount; ++face) {
+    const FaceDir dir = static_cast<FaceDir>(face);
+    const Voxel* sample = nullptr;
+    for (const Voxel* child : children) {
+      if (!FaceOnParentBoundary(*child, parent, dir)) {
+        continue;
+      }
+      if (sample == nullptr) {
+        sample = child;
+        parent.faces[face] = child->faces[face];
+        continue;
+      }
+      if (!SameFace(sample->faces[face], child->faces[face])) {
+        return std::nullopt;
+      }
+    }
+    if (sample == nullptr) {
+      return std::nullopt;
+    }
+  }
+
+  for (const Voxel* child : children) {
+    RemoveVoxel(child->id);
+  }
+  return Insert(parent);
+}
+
 int World::StepGravity() {
   std::vector<VoxelId> ids;
   ids.reserve(voxels_.size());
@@ -183,6 +342,24 @@ bool World::OverlapsAny(const Aabb& box, VoxelId ignore) const {
     }
   }
   return false;
+}
+
+const Voxel* World::FindExact(Vec3i origin, int size) const {
+  for (const auto& [_, voxel] : voxels_) {
+    if (voxel.size == size && voxel.origin.x == origin.x &&
+        voxel.origin.y == origin.y && voxel.origin.z == origin.z) {
+      return &voxel;
+    }
+  }
+  return nullptr;
+}
+
+VoxelId World::Insert(Voxel voxel) {
+  voxel.id = next_id_;
+  voxels_.emplace(voxel.id, voxel);
+  changes_.push_back(WorldChange{ChangeKind::Created, voxel.id, voxel.Bounds()});
+  ++next_id_;
+  return voxel.id;
 }
 
 }  // namespace glfw_learn::domain

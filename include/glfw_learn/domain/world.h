@@ -16,6 +16,8 @@ class World {
   bool SetEditGrid(int size);
   bool Push(VoxelId id, Vec3i delta);
   int StepGravity();
+  std::optional<std::vector<VoxelId>> Split(VoxelId id);
+  std::optional<VoxelId> Merge(VoxelId id);
 
   const Voxel* Find(VoxelId id) const;
   const Voxel* OccupantAt(Vec3i point) const;
@@ -27,6 +29,8 @@ class World {
 
  private:
   bool OverlapsAny(const Aabb& box, VoxelId ignore = 0) const;
+  const Voxel* FindExact(Vec3i origin, int size) const;
+  VoxelId Insert(Voxel voxel);
 
   VoxelId next_id_ = 1;
   EditGrid grid_{};
