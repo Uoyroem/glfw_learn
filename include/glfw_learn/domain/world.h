@@ -14,6 +14,8 @@ class World {
   bool RemoveVoxel(VoxelId id);
   bool SetFace(VoxelId id, FaceDir face, FaceProps props);
   bool SetEditGrid(int size);
+  bool Push(VoxelId id, Vec3i delta);
+  int StepGravity();
 
   const Voxel* Find(VoxelId id) const;
   const Voxel* OccupantAt(Vec3i point) const;

@@ -1,6 +1,11 @@
 #include "glfw_learn/sandbox/app.h"
 
+#define GLFW_INCLUDE_NONE
+#include <GLFW/glfw3.h>
+
+#include <cmath>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 
 #include "glfw_learn/adapters/memory/memory_world_store.h"
@@ -9,6 +14,7 @@
 #include "glfw_learn/adapters/render/gl_section_cache.h"
 #include "glfw_learn/adapters/sections/section_index.h"
 #include "glfw_learn/application/usecases.h"
+#include "glfw_learn/domain/world.h"
 #include "glfw_learn/sandbox/camera.h"
 
 #if defined(GLFW_LEARN_HAS_VULKAN)
@@ -16,6 +22,45 @@
 #endif
 
 namespace glfw_learn::sandbox {
+namespace {
+
+constexpr float kPhysicsStepSeconds = 0.08f;
+constexpr float kPickDistance = 80.0f;
+constexpr float kPickStride = 0.2f;
+
+struct KeyEdge {
+  bool held = false;
+
+  bool Pressed(bool down) {
+    const bool edge = down && !held;
+    held = down;
+    return edge;
+  }
+};
+
+std::optional<domain::VoxelId> PickVoxel(const domain::World& world,
+                                         const Camera& camera) {
+  float px = 0;
+  float py = 0;
+  float pz = 0;
+  float fx = 0;
+  float fy = 0;
+  float fz = 0;
+  camera.Position(px, py, pz);
+  camera.Forward(fx, fy, fz);
+
+  for (float t = 0.0f; t <= kPickDistance; t += kPickStride) {
+    const domain::Vec3i cell{static_cast<int>(std::floor(px + fx * t)),
+                             static_cast<int>(std::floor(py + fy * t)),
+                             static_cast<int>(std::floor(pz + fz * t))};
+    if (const domain::Voxel* voxel = world.OccupantAt(cell)) {
+      return voxel->id;
+    }
+  }
+  return std::nullopt;
+}
+
+}  // namespace
 
 App::App(std::filesystem::path resources, adapters::GraphicsApi api)
     : resources_(std::move(resources)), api_(api) {}
@@ -60,6 +105,8 @@ void App::Run() {
   application::CreateDemoWorld(store).Execute();
   application::SyncPresentation sync(store, sections, mesher, gpu);
   application::PaintVoxelFace paint(store);
+  application::PushVoxel push(store);
+  application::StepVoxelPhysics physics(store);
 
   const float aspect = static_cast<float>(window.FramebufferWidth()) /
                        static_cast<float>(window.FramebufferHeight());
@@ -70,6 +117,13 @@ void App::Run() {
   float last_mouse_y = 0;
   window.CursorPosition(last_mouse_x, last_mouse_y);
   bool painted = false;
+  float physics_accum = 0.0f;
+  KeyEdge push_left;
+  KeyEdge push_right;
+  KeyEdge push_forward;
+  KeyEdge push_back;
+  KeyEdge push_up;
+  KeyEdge push_down;
 
   while (!window.ShouldClose()) {
     const float now = window.TimeSeconds();
@@ -100,6 +154,42 @@ void App::Run() {
       props.b = 40;
       paint.Execute(1, domain::FaceDir::Top, props);
       painted = true;
+    }
+
+    const std::optional<domain::VoxelId> looked =
+        PickVoxel(store.GetWorld(), camera);
+    if (looked.has_value()) {
+      if (push_left.Pressed(window.KeyPressed(GLFW_KEY_LEFT))) {
+        push.Execute(*looked, domain::Vec3i{-domain::kGridStep, 0, 0});
+      }
+      if (push_right.Pressed(window.KeyPressed(GLFW_KEY_RIGHT))) {
+        push.Execute(*looked, domain::Vec3i{domain::kGridStep, 0, 0});
+      }
+      if (push_forward.Pressed(window.KeyPressed(GLFW_KEY_UP))) {
+        push.Execute(*looked, domain::Vec3i{0, 0, -domain::kGridStep});
+      }
+      if (push_back.Pressed(window.KeyPressed(GLFW_KEY_DOWN))) {
+        push.Execute(*looked, domain::Vec3i{0, 0, domain::kGridStep});
+      }
+      if (push_up.Pressed(window.KeyPressed(GLFW_KEY_PAGE_UP))) {
+        push.Execute(*looked, domain::Vec3i{0, domain::kGridStep, 0});
+      }
+      if (push_down.Pressed(window.KeyPressed(GLFW_KEY_PAGE_DOWN))) {
+        push.Execute(*looked, domain::Vec3i{0, -domain::kGridStep, 0});
+      }
+    } else {
+      push_left.Pressed(window.KeyPressed(GLFW_KEY_LEFT));
+      push_right.Pressed(window.KeyPressed(GLFW_KEY_RIGHT));
+      push_forward.Pressed(window.KeyPressed(GLFW_KEY_UP));
+      push_back.Pressed(window.KeyPressed(GLFW_KEY_DOWN));
+      push_up.Pressed(window.KeyPressed(GLFW_KEY_PAGE_UP));
+      push_down.Pressed(window.KeyPressed(GLFW_KEY_PAGE_DOWN));
+    }
+
+    physics_accum += delta_time;
+    while (physics_accum >= kPhysicsStepSeconds) {
+      physics.Execute();
+      physics_accum -= kPhysicsStepSeconds;
     }
 
     sync.Execute();

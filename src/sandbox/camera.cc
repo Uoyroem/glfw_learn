@@ -44,6 +44,18 @@ void Camera::Update(float delta_time, float move_x, float move_y, float move_z,
 
 application::Mat4 Camera::ViewProjection() const { return view_projection_; }
 
+void Camera::Position(float& x, float& y, float& z) const {
+  x = position_[0];
+  y = position_[1];
+  z = position_[2];
+}
+
+void Camera::Forward(float& x, float& y, float& z) const {
+  x = forward_[0];
+  y = forward_[1];
+  z = forward_[2];
+}
+
 void Camera::Rebuild() {
   const glm::vec3 position(position_[0], position_[1], position_[2]);
   const glm::vec3 forward(forward_[0], forward_[1], forward_[2]);
