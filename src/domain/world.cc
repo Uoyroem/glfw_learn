@@ -103,7 +103,7 @@ std::optional<VoxelId> World::AddVoxel(Vec3i origin, int level, FaceProps fill,
   BindBody(voxel.id, type, extent);
   changes_.push_back(
       WorldChange{ChangeKind::Created, voxel.id, voxel.Bounds()});
-  light_dirty_ = true;
+  NoteLightChange(voxel.Bounds());
   ++next_id_;
   return voxel.id;
 }
@@ -116,9 +116,10 @@ bool World::RemoveVoxel(VoxelId id) {
 
   IndexErase(id, it->second.Bounds());
   UnbindBody(id);
-  changes_.push_back(WorldChange{ChangeKind::Removed, id, it->second.Bounds()});
+  const Aabb removed_bounds = it->second.Bounds();
+  changes_.push_back(WorldChange{ChangeKind::Removed, id, removed_bounds});
   voxels_.erase(it);
-  light_dirty_ = true;
+  NoteLightChange(removed_bounds);
   return true;
 }
 
@@ -239,11 +240,11 @@ bool World::PushChain(VoxelId id, Vec3i delta, std::vector<VoxelId>& moved) {
     IndexErase(moved_id, old_bounds);
     voxel.origin = voxel.origin + delta;
     IndexInsert(moved_id, voxel.Bounds());
-    changes_.push_back(WorldChange{ChangeKind::Moved, moved_id,
-                                   Union(old_bounds, voxel.Bounds())});
+    const Aabb moved_bounds = Union(old_bounds, voxel.Bounds());
+    changes_.push_back(WorldChange{ChangeKind::Moved, moved_id, moved_bounds});
+    NoteLightChange(moved_bounds);
   }
   moved = std::move(group);
-  light_dirty_ = true;
   return true;
 }
 
@@ -629,7 +630,7 @@ VoxelId World::Insert(Voxel voxel) {
   BindBody(voxel.id, voxel.type, voxel.Extent());
   changes_.push_back(
       WorldChange{ChangeKind::Created, voxel.id, voxel.Bounds()});
-  light_dirty_ = true;
+  NoteLightChange(voxel.Bounds());
   ++next_id_;
   return voxel.id;
 }

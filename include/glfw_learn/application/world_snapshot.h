@@ -14,7 +14,6 @@ struct WorldSnapshot {
   std::uint64_t generation = 0;
   std::vector<domain::Voxel> voxels;
   std::vector<domain::WorldChange> changes;
-  std::vector<domain::LightCell> lights;
 };
 
 inline std::vector<domain::Voxel> VoxelsOverlapping(

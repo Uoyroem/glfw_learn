@@ -83,7 +83,7 @@ MeshResult MeshRuntime::Build(const Job& job) const {
   result.generation = job.generation;
   const std::vector<domain::Voxel> section_voxels =
       VoxelsOverlapping(job.snapshot->voxels, sections_.SnapshotBounds(job.id));
-  result.mesh = mesher_.Build(job.id, section_voxels, job.snapshot->lights);
+  result.mesh = mesher_.Build(job.id, section_voxels);
   return result;
 }
 

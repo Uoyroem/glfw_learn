@@ -79,9 +79,9 @@ struct FaceProps {
 };
 
 inline constexpr int kMaxLightLevel = 15;
-inline constexpr int kLightStepCells = 256;
+inline constexpr int kLightStepCells = 1;
 inline constexpr int kAmbientLight = 4;
-inline constexpr int kMaxLightReachCells = kMaxLightLevel * kLightStepCells;
+inline constexpr int kMaxLightReachCells = 3840;
 inline constexpr int kMaxLightSamplesPerFace = 16;
 
 struct Emissive {
@@ -92,14 +92,9 @@ struct Emissive {
 };
 
 struct LightRgb {
-  std::uint8_t r = 0;
-  std::uint8_t g = 0;
-  std::uint8_t b = 0;
-};
-
-struct LightCell {
-  Vec3i cell{};
-  LightRgb light{};
+  std::uint16_t r = 0;
+  std::uint16_t g = 0;
+  std::uint16_t b = 0;
 };
 
 inline bool SameEmissive(Emissive a, Emissive b) {

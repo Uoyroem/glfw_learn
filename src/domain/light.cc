@@ -1,20 +1,27 @@
+#include "glfw_learn/domain/world.h"
+
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
-#include <queue>
 #include <unordered_map>
 #include <vector>
-
-#include "glfw_learn/domain/world.h"
 
 namespace glfw_learn::domain {
 namespace {
 
-std::uint64_t CellKey(Vec3i cell) {
+std::uint64_t CellKey(int x, int y, int z) {
   const auto pack = [](int value) {
     return static_cast<std::uint64_t>(static_cast<std::uint32_t>(value) &
                                       0x1fffffu);
   };
-  return pack(cell.x) | (pack(cell.y) << 21) | (pack(cell.z) << 42);
+  return pack(x) | (pack(y) << 21) | (pack(z) << 42);
+}
+
+int FloorDiv(int value, int divisor) {
+  if (value >= 0) {
+    return value / divisor;
+  }
+  return -(((-value) + divisor - 1) / divisor);
 }
 
 LightRgb MaxLight(LightRgb a, LightRgb b) {
@@ -25,21 +32,66 @@ bool EmptyLight(LightRgb light) {
   return light.r == 0 && light.g == 0 && light.b == 0;
 }
 
+int MaxChannel(LightRgb light) {
+  return std::max(light.r, std::max(light.g, light.b));
+}
+
 LightRgb SeedLight(Emissive emissive) {
   const int level = std::min<int>(emissive.level, kMaxLightLevel);
   if (level <= 0) {
     return {};
   }
-  return LightRgb{
-      static_cast<std::uint8_t>((static_cast<int>(emissive.r) * level) / 255),
-      static_cast<std::uint8_t>((static_cast<int>(emissive.g) * level) / 255),
-      static_cast<std::uint8_t>((static_cast<int>(emissive.b) * level) / 255)};
+  const auto channel = [level](std::uint8_t value) {
+    return static_cast<std::uint16_t>(
+        (static_cast<int>(value) * level * kMaxLightReachCells) /
+        (255 * kMaxLightLevel));
+  };
+  return LightRgb{channel(emissive.r), channel(emissive.g), channel(emissive.b)};
 }
 
-LightRgb Decay(LightRgb light) {
-  return LightRgb{static_cast<std::uint8_t>(light.r > 0 ? light.r - 1 : 0),
-                  static_cast<std::uint8_t>(light.g > 0 ? light.g - 1 : 0),
-                  static_cast<std::uint8_t>(light.b > 0 ? light.b - 1 : 0)};
+LightRgb Decay(LightRgb seed, int distance) {
+  const auto channel = [distance](std::uint16_t value) {
+    if (value <= distance) {
+      return static_cast<std::uint16_t>(0);
+    }
+    return static_cast<std::uint16_t>(value - distance);
+  };
+  return LightRgb{channel(seed.r), channel(seed.g), channel(seed.b)};
+}
+
+int AxisDistance(int point, int min, int max_exclusive) {
+  if (point < min) {
+    return min - point;
+  }
+  if (point >= max_exclusive) {
+    return point - (max_exclusive - 1);
+  }
+  return 0;
+}
+
+int DistanceToBox(Vec3i point, const Aabb& box) {
+  const int dx = AxisDistance(point.x, box.min.x, box.max.x);
+  const int dy = AxisDistance(point.y, box.min.y, box.max.y);
+  const int dz = AxisDistance(point.z, box.min.z, box.max.z);
+  return static_cast<int>(
+      std::lround(std::sqrt(static_cast<double>(dx) * dx +
+                            static_cast<double>(dy) * dy +
+                            static_cast<double>(dz) * dz)));
+}
+
+Vec3i ClosestCell(const Aabb& box, Vec3i point) {
+  const auto clamp_axis = [](int value, int min, int max_exclusive) {
+    if (value < min) {
+      return min;
+    }
+    if (value >= max_exclusive) {
+      return max_exclusive - 1;
+    }
+    return value;
+  };
+  return Vec3i{clamp_axis(point.x, box.min.x, box.max.x),
+               clamp_axis(point.y, box.min.y, box.max.y),
+               clamp_axis(point.z, box.min.z, box.max.z)};
 }
 
 Aabb Inflate(Aabb box, int amount) {
@@ -52,180 +104,172 @@ Aabb Inflate(Aabb box, int amount) {
   return box;
 }
 
-void IncludePoint(Aabb& box, Vec3i point, bool& any) {
-  if (!any) {
-    box = Aabb{point, Vec3i{point.x + 1, point.y + 1, point.z + 1}};
-    any = true;
-    return;
+Aabb SegmentBounds(Vec3i a, Vec3i b) {
+  return Aabb{Vec3i{std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)},
+              Vec3i{std::max(a.x, b.x) + 1, std::max(a.y, b.y) + 1,
+                    std::max(a.z, b.z) + 1}};
+}
+
+bool SegmentHitsBox(Vec3i from, Vec3i to, const Aabb& box) {
+  const double origin[3] = {from.x + 0.5, from.y + 0.5, from.z + 0.5};
+  const double target[3] = {to.x + 0.5, to.y + 0.5, to.z + 0.5};
+  const double bounds_min[3] = {static_cast<double>(box.min.x),
+                                static_cast<double>(box.min.y),
+                                static_cast<double>(box.min.z)};
+  const double bounds_max[3] = {static_cast<double>(box.max.x),
+                                static_cast<double>(box.max.y),
+                                static_cast<double>(box.max.z)};
+  double t0 = 0.0;
+  double t1 = 1.0;
+  for (int axis = 0; axis < 3; ++axis) {
+    const double delta = target[axis] - origin[axis];
+    if (std::abs(delta) < 1e-9) {
+      if (origin[axis] < bounds_min[axis] || origin[axis] >= bounds_max[axis]) {
+        return false;
+      }
+      continue;
+    }
+    double enter = (bounds_min[axis] - origin[axis]) / delta;
+    double leave = (bounds_max[axis] - origin[axis]) / delta;
+    if (enter > leave) {
+      std::swap(enter, leave);
+    }
+    t0 = std::max(t0, enter);
+    t1 = std::min(t1, leave);
+    if (t0 > t1) {
+      return false;
+    }
   }
-  box.min.x = std::min(box.min.x, point.x);
-  box.min.y = std::min(box.min.y, point.y);
-  box.min.z = std::min(box.min.z, point.z);
-  box.max.x = std::max(box.max.x, point.x + 1);
-  box.max.y = std::max(box.max.y, point.y + 1);
-  box.max.z = std::max(box.max.z, point.z + 1);
+  // Ignore a hit that only touches the start or the end cell.
+  return t1 > 0.001 && t0 < 0.999;
+}
+
+const Voxel* OccupantIn(const std::vector<Voxel>& voxels, Vec3i cell) {
+  for (const Voxel& voxel : voxels) {
+    if (Contains(voxel.Bounds(), cell)) {
+      return &voxel;
+    }
+  }
+  return nullptr;
 }
 
 }  // namespace
 
-void World::RebuildLight() {
-  if (!light_dirty_) {
-    return;
-  }
-
-  const Aabb previous_bounds = light_bounds_;
-  const bool had_light = !lights_.empty();
-  lights_.clear();
-
-  struct Node {
-    Vec3i cell{};
-    LightRgb light{};
-  };
-  std::queue<Node> open;
-
-  auto try_seed = [&](Vec3i cell, LightRgb light) {
-    if (EmptyLight(light) || OccupantAt(cell) != nullptr) {
-      return;
-    }
-    const std::uint64_t key = CellKey(cell);
-    LightRgb& stored = lights_[key];
-    const LightRgb next = MaxLight(stored, light);
-    if (next.r == stored.r && next.g == stored.g && next.b == stored.b &&
-        !EmptyLight(stored)) {
-      return;
-    }
-    stored = next;
-    open.push(Node{cell, stored});
-  };
-
-  for (const auto& [_, voxel] : voxels_) {
-    const LightRgb seed = SeedLight(voxel.emissive);
-    if (EmptyLight(seed)) {
-      continue;
-    }
-    const Aabb box = voxel.Bounds();
-    const int min_x = SnapLightCell(box.min.x - kLightStepCells);
-    const int min_y = SnapLightCell(box.min.y - kLightStepCells);
-    const int min_z = SnapLightCell(box.min.z - kLightStepCells);
-    const int max_x = SnapLightCell(box.max.x + kLightStepCells);
-    const int max_y = SnapLightCell(box.max.y + kLightStepCells);
-    const int max_z = SnapLightCell(box.max.z + kLightStepCells);
-    for (int z = min_z; z <= max_z; z += kLightStepCells) {
-      for (int y = min_y; y <= max_y; y += kLightStepCells) {
-        for (int x = min_x; x <= max_x; x += kLightStepCells) {
-          const Vec3i cell{x, y, z};
-          if (Contains(box, cell)) {
-            continue;
-          }
-          const bool near = cell.x >= box.min.x - kLightStepCells &&
-                            cell.x <= box.max.x + kLightStepCells &&
-                            cell.y >= box.min.y - kLightStepCells &&
-                            cell.y <= box.max.y + kLightStepCells &&
-                            cell.z >= box.min.z - kLightStepCells &&
-                            cell.z <= box.max.z + kLightStepCells;
-          if (near) {
-            try_seed(cell, seed);
-          }
+LightSampler::LightSampler(const std::vector<Voxel>& voxels) : voxels_(voxels) {
+  for (std::size_t i = 0; i < voxels_.size(); ++i) {
+    const Aabb box = voxels_[i].Bounds();
+    const int min_x = FloorDiv(box.min.x, kOverlapCell);
+    const int min_y = FloorDiv(box.min.y, kOverlapCell);
+    const int min_z = FloorDiv(box.min.z, kOverlapCell);
+    const int max_x = FloorDiv(box.max.x - 1, kOverlapCell);
+    const int max_y = FloorDiv(box.max.y - 1, kOverlapCell);
+    const int max_z = FloorDiv(box.max.z - 1, kOverlapCell);
+    for (int z = min_z; z <= max_z; ++z) {
+      for (int y = min_y; y <= max_y; ++y) {
+        for (int x = min_x; x <= max_x; ++x) {
+          buckets_[CellKey(x, y, z)].push_back(i);
         }
       }
     }
   }
+}
 
-  const Vec3i dirs[6] = {{kLightStepCells, 0, 0}, {-kLightStepCells, 0, 0},
-                         {0, kLightStepCells, 0}, {0, -kLightStepCells, 0},
-                         {0, 0, kLightStepCells}, {0, 0, -kLightStepCells}};
-  int visits = 0;
-  constexpr int kMaxLightVisits = 200000;
-  while (!open.empty() && visits < kMaxLightVisits) {
-    const Node node = open.front();
-    open.pop();
-    ++visits;
-    const LightRgb next_light = Decay(node.light);
-    if (EmptyLight(next_light)) {
-      continue;
-    }
-    for (const Vec3i dir : dirs) {
-      const Vec3i next{node.cell.x + dir.x, node.cell.y + dir.y,
-                       node.cell.z + dir.z};
-      if (OccupantAt(next) != nullptr) {
-        continue;
-      }
-      const std::uint64_t key = CellKey(next);
-      LightRgb& stored = lights_[key];
-      const LightRgb combined = MaxLight(stored, next_light);
-      if (combined.r == stored.r && combined.g == stored.g &&
-          combined.b == stored.b) {
-        continue;
-      }
-      stored = combined;
-      open.push(Node{next, stored});
-    }
+LightRgb LightSampler::At(Vec3i cell) const {
+  LightRgb received{};
+  const Voxel* occupant = OccupantIn(voxels_, cell);
+  if (occupant != nullptr && occupant->emissive.level > 0) {
+    received = SeedLight(occupant->emissive);
   }
 
-  bool any = false;
-  Aabb bounds{};
-  for (const auto& [key, light] : lights_) {
-    if (EmptyLight(light)) {
+  for (const Voxel& lamp : voxels_) {
+    const LightRgb seed = SeedLight(lamp.emissive);
+    if (EmptyLight(seed)) {
       continue;
     }
-    const Vec3i cell{static_cast<int>(key & 0x1fffffu),
-                     static_cast<int>((key >> 21) & 0x1fffffu),
-                     static_cast<int>((key >> 42) & 0x1fffffu)};
-    // Packed keys store the low 21 bits, which is enough for demo coordinates
-    // after snapping. Recover signed values from the two's complement window.
-    auto unpack = [](std::uint64_t value) {
-      int packed = static_cast<int>(value & 0x1fffffu);
-      if (packed & 0x100000) {
-        packed |= ~0x1fffff;
+    if (occupant != nullptr && occupant->id == lamp.id) {
+      continue;
+    }
+    const Aabb lamp_box = lamp.Bounds();
+    const int distance = DistanceToBox(cell, lamp_box);
+    if (distance <= 0 || distance >= MaxChannel(seed)) {
+      if (distance <= 0) {
+        received = MaxLight(received, seed);
       }
-      return packed;
-    };
-    IncludePoint(bounds,
-                 Vec3i{unpack(key), unpack(key >> 21), unpack(key >> 42)}, any);
-    (void)cell;
-  }
+      continue;
+    }
 
-  light_dirty_ = false;
-  Aabb dirty = previous_bounds;
-  if (any) {
-    dirty = had_light ? Union(previous_bounds, bounds) : bounds;
-    light_bounds_ = bounds;
-  } else if (had_light) {
-    light_bounds_ = {};
+    const Vec3i from = ClosestCell(lamp_box, cell);
+    const Aabb ray_box = SegmentBounds(from, cell);
+    const int min_x = FloorDiv(ray_box.min.x, kOverlapCell);
+    const int min_y = FloorDiv(ray_box.min.y, kOverlapCell);
+    const int min_z = FloorDiv(ray_box.min.z, kOverlapCell);
+    const int max_x = FloorDiv(ray_box.max.x - 1, kOverlapCell);
+    const int max_y = FloorDiv(ray_box.max.y - 1, kOverlapCell);
+    const int max_z = FloorDiv(ray_box.max.z - 1, kOverlapCell);
+    bool blocked = false;
+    std::vector<std::size_t> seen;
+    for (int z = min_z; z <= max_z && !blocked; ++z) {
+      for (int y = min_y; y <= max_y && !blocked; ++y) {
+        for (int x = min_x; x <= max_x && !blocked; ++x) {
+          const auto bucket = buckets_.find(CellKey(x, y, z));
+          if (bucket == buckets_.end()) {
+            continue;
+          }
+          for (const std::size_t index : bucket->second) {
+            if (std::find(seen.begin(), seen.end(), index) != seen.end()) {
+              continue;
+            }
+            seen.push_back(index);
+            const Voxel& other = voxels_[index];
+            if (other.id == lamp.id) {
+              continue;
+            }
+            if (occupant != nullptr && other.id == occupant->id) {
+              continue;
+            }
+            if (SegmentHitsBox(from, cell, other.Bounds())) {
+              blocked = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (!blocked) {
+      received = MaxLight(received, Decay(seed, distance));
+    }
+  }
+  return received;
+}
+
+LightRgb SampleLight(const std::vector<Voxel>& voxels, Vec3i cell) {
+  return LightSampler(voxels).At(cell);
+}
+
+void World::NoteLightChange(Aabb bounds) {
+  if (!light_change_any_) {
+    light_change_bounds_ = bounds;
+    light_change_any_ = true;
   } else {
+    light_change_bounds_ = Union(light_change_bounds_, bounds);
+  }
+  light_dirty_ = true;
+}
+
+void World::RebuildLight() {
+  if (!light_dirty_ || !light_change_any_) {
+    light_dirty_ = false;
     return;
   }
+  light_dirty_ = false;
+  light_change_any_ = false;
   changes_.push_back(WorldChange{ChangeKind::LightUpdated, 0,
-                                 Inflate(dirty, kLightStepCells)});
+                                 Inflate(light_change_bounds_,
+                                         kMaxLightReachCells)});
 }
 
 LightRgb World::LightAt(Vec3i cell) const {
-  const Vec3i snapped = SnapLightCell(cell);
-  const auto pack = [](int value) {
-    return static_cast<std::uint64_t>(static_cast<std::uint32_t>(value) &
-                                      0x1fffffu);
-  };
-  const std::uint64_t key =
-      pack(snapped.x) | (pack(snapped.y) << 21) | (pack(snapped.z) << 42);
-  const auto found = lights_.find(key);
-  return found == lights_.end() ? LightRgb{} : found->second;
-}
-
-std::vector<LightCell> World::LightCells() const {
-  std::vector<LightCell> cells;
-  cells.reserve(lights_.size());
-  auto unpack = [](std::uint64_t value) {
-    int packed = static_cast<int>(value & 0x1fffffu);
-    if (packed & 0x100000) {
-      packed |= ~0x1fffff;
-    }
-    return packed;
-  };
-  for (const auto& [key, light] : lights_) {
-    cells.push_back(LightCell{
-        Vec3i{unpack(key), unpack(key >> 21), unpack(key >> 42)}, light});
-  }
-  return cells;
+  return LightSampler(All()).At(cell);
 }
 
 bool World::SetEmissive(VoxelId id, Emissive emissive) {
@@ -237,7 +281,7 @@ bool World::SetEmissive(VoxelId id, Emissive emissive) {
     emissive.level = kMaxLightLevel;
   }
   it->second.emissive = emissive;
-  light_dirty_ = true;
+  NoteLightChange(it->second.Bounds());
   return true;
 }
 

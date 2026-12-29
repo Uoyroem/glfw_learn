@@ -47,7 +47,7 @@ void CreateDemoWorld::Execute() {
   tiny.r = 80;
   tiny.g = 220;
   tiny.b = 255;
-  world.AddVoxel(domain::Vec3i{18432, 2048, 2048}, 12, tiny,
+  world.AddVoxel(domain::Vec3i{18432, 2048, 2048}, 5, tiny,
                  domain::VoxelTypeId::Plain,
                  domain::Emissive{80, 255, 255, 12});
 }
