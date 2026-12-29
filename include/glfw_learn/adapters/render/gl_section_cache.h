@@ -22,6 +22,7 @@ class GlSectionCache final : public application::IGpuCache,
               const application::SectionMesh& mesh) override;
   bool BeginFrame() override;
   void Draw(const application::Mat4& view_projection) override;
+  void DrawOverlay(const std::vector<application::HudRect>& rects) override;
   void EndFrame() override;
 
  private:
@@ -44,6 +45,9 @@ class GlSectionCache final : public application::IGpuCache,
 
   GLFWwindow* window_ = nullptr;
   unsigned int program_ = 0;
+  unsigned int hud_program_ = 0;
+  unsigned int hud_vao_ = 0;
+  unsigned int hud_vbo_ = 0;
   std::unordered_map<application::SectionId, GpuSection, SectionIdHash> sections_;
 };
 

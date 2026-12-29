@@ -16,6 +16,8 @@ class GlfwSessionHost final : public ISessionHost {
   int Width() const override;
   int Height() const override;
   FrameInput SampleInput() override;
+  UiInput SampleUi() override;
+  void SetMenuOpen(bool open) override;
   bool ShowTouchHud() const override;
   std::vector<application::HudRect> TouchHud() const override;
 
@@ -31,6 +33,7 @@ class GlfwSessionHost final : public ISessionHost {
   bool push_back_ = false;
   bool push_up_ = false;
   bool push_down_ = false;
+  bool menu_open_ = false;
 };
 
 }  // namespace glfw_learn::sandbox

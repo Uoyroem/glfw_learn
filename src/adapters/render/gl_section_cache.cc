@@ -54,6 +54,16 @@ GlSectionCache::GlSectionCache(GLFWwindow* window, const ResourceLoader& resourc
   program_ = LinkProgram(vert, frag);
   glDeleteShader(vert);
   glDeleteShader(frag);
+
+  const unsigned int hud_vert =
+      CompileShader(GL_VERTEX_SHADER, resources.LoadText("shaders/hud.vert"));
+  const unsigned int hud_frag =
+      CompileShader(GL_FRAGMENT_SHADER, resources.LoadText("shaders/hud.frag"));
+  hud_program_ = LinkProgram(hud_vert, hud_frag);
+  glDeleteShader(hud_vert);
+  glDeleteShader(hud_frag);
+  glGenVertexArrays(1, &hud_vao_);
+  glGenBuffers(1, &hud_vbo_);
 }
 
 GlSectionCache::~GlSectionCache() {
@@ -62,6 +72,15 @@ GlSectionCache::~GlSectionCache() {
   }
   if (program_ != 0) {
     glDeleteProgram(program_);
+  }
+  if (hud_vbo_ != 0) {
+    glDeleteBuffers(1, &hud_vbo_);
+  }
+  if (hud_vao_ != 0) {
+    glDeleteVertexArrays(1, &hud_vao_);
+  }
+  if (hud_program_ != 0) {
+    glDeleteProgram(hud_program_);
   }
 }
 
@@ -116,6 +135,63 @@ void GlSectionCache::Draw(const application::Mat4& view_projection) {
 
   glBindVertexArray(0);
   glUseProgram(0);
+}
+
+void GlSectionCache::DrawOverlay(
+    const std::vector<application::HudRect>& rects) {
+  if (rects.empty() || hud_program_ == 0) {
+    return;
+  }
+
+  struct HudVertex {
+    float x;
+    float y;
+    float r;
+    float g;
+    float b;
+    float a;
+  };
+  std::vector<HudVertex> vertices;
+  vertices.reserve(rects.size() * 6);
+  for (const application::HudRect& rect : rects) {
+    const float x0 = rect.x * 2.0f - 1.0f;
+    const float x1 = (rect.x + rect.w) * 2.0f - 1.0f;
+    const float y0 = 1.0f - rect.y * 2.0f;
+    const float y1 = 1.0f - (rect.y + rect.h) * 2.0f;
+    const HudVertex corners[4] = {
+        {x0, y0, rect.r, rect.g, rect.b, rect.a},
+        {x1, y0, rect.r, rect.g, rect.b, rect.a},
+        {x1, y1, rect.r, rect.g, rect.b, rect.a},
+        {x0, y1, rect.r, rect.g, rect.b, rect.a},
+    };
+    const int order[6] = {0, 1, 2, 0, 2, 3};
+    for (int index : order) {
+      vertices.push_back(corners[index]);
+    }
+  }
+
+  glDisable(GL_DEPTH_TEST);
+  glDisable(GL_CULL_FACE);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glUseProgram(hud_program_);
+  glBindVertexArray(hud_vao_);
+  glBindBuffer(GL_ARRAY_BUFFER, hud_vbo_);
+  glBufferData(GL_ARRAY_BUFFER,
+               static_cast<GLsizeiptr>(vertices.size() * sizeof(HudVertex)),
+               vertices.data(), GL_DYNAMIC_DRAW);
+  glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, sizeof(HudVertex),
+                        reinterpret_cast<void*>(0));
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(HudVertex),
+                        reinterpret_cast<void*>(2 * sizeof(float)));
+  glEnableVertexAttribArray(1);
+  glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size()));
+  glBindVertexArray(0);
+  glUseProgram(0);
+  glDisable(GL_BLEND);
+  glEnable(GL_CULL_FACE);
+  glEnable(GL_DEPTH_TEST);
 }
 
 void GlSectionCache::EndFrame() {

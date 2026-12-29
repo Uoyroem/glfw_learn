@@ -2,6 +2,8 @@
 
 #include <android/native_window.h>
 
+#include "glfw_learn/ui/menu.h"
+
 #include <ctime>
 
 namespace glfw_learn::sandbox {
@@ -62,6 +64,7 @@ int AndroidSessionHost::HandleInput(const AInputEvent* event) {
   if (AInputEvent_getType(event) != AINPUT_EVENT_TYPE_MOTION) {
     return 0;
   }
+  SyncSize();
 
   const int32_t action = AMotionEvent_getAction(event);
   const int32_t masked = action & AMOTION_EVENT_ACTION_MASK;
@@ -76,6 +79,19 @@ int AndroidSessionHost::HandleInput(const AInputEvent* event) {
     pointer.phase = pointer_phase;
     pointer.x = AMotionEvent_getX(event, pointer_index);
     pointer.y = AMotionEvent_getY(event, pointer_index);
+    ui_x_ = pointer.x;
+    ui_y_ = pointer.y;
+    if (pointer_phase == adapters::PointerPhase::Down) {
+      ui_down_ = true;
+    } else if (pointer_phase == adapters::PointerPhase::Up ||
+               pointer_phase == adapters::PointerPhase::Cancel) {
+      ui_down_ = false;
+    }
+    const float nx = width_ > 0 ? pointer.x / static_cast<float>(width_) : 0.0f;
+    const float ny = height_ > 0 ? pointer.y / static_cast<float>(height_) : 0.0f;
+    if (menu_open_ || ui::MenuButtonContains(nx, ny)) {
+      return;
+    }
     touch_.Pointer(pointer);
   };
 
@@ -146,8 +162,31 @@ int AndroidSessionHost::Width() const { return width_; }
 
 int AndroidSessionHost::Height() const { return height_; }
 
+UiInput AndroidSessionHost::SampleUi() {
+  SyncSize();
+  UiInput ui;
+  ui.x = ui_x_;
+  ui.y = ui_y_;
+  ui.pressed = ui_down_ && !ui_was_down_;
+  ui_was_down_ = ui_down_;
+  return ui;
+}
+
+void AndroidSessionHost::SetMenuOpen(bool open) {
+  if (menu_open_ == open) {
+    return;
+  }
+  menu_open_ = open;
+  if (open) {
+    touch_.Cancel();
+  }
+}
+
 FrameInput AndroidSessionHost::SampleInput() {
   SyncSize();
+  if (menu_open_) {
+    return {};
+  }
   const adapters::TouchSample sample = touch_.Consume();
   FrameInput input;
   input.move_x = sample.move_x;
@@ -164,7 +203,7 @@ FrameInput AndroidSessionHost::SampleInput() {
 
 void AndroidSessionHost::SetAiming(bool aiming) { touch_.SetAiming(aiming); }
 
-bool AndroidSessionHost::ShowTouchHud() const { return true; }
+bool AndroidSessionHost::ShowTouchHud() const { return !menu_open_; }
 
 std::vector<application::HudRect> AndroidSessionHost::TouchHud() const {
   return touch_.Hud();

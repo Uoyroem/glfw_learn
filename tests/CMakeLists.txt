@@ -1,3 +1,3 @@
 add_executable(glfw_learn_tests domain_tests.cc)
-target_link_libraries(glfw_learn_tests PRIVATE glfw_learn_application glfw_learn_adapters)
+target_link_libraries(glfw_learn_tests PRIVATE glfw_learn_application glfw_learn_adapters glfw_learn_ui)
 add_test(NAME glfw_learn_tests COMMAND glfw_learn_tests)

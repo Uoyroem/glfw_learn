@@ -1,5 +1,7 @@
 #include "glfw_learn/sandbox/glfw_host.h"
 
+#include <algorithm>
+
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 
@@ -21,6 +23,31 @@ int GlfwSessionHost::Width() const { return window_.FramebufferWidth(); }
 
 int GlfwSessionHost::Height() const { return window_.FramebufferHeight(); }
 
+UiInput GlfwSessionHost::SampleUi() {
+  UiInput ui;
+  float cursor_x = 0;
+  float cursor_y = 0;
+  window_.CursorPosition(cursor_x, cursor_y);
+  const int window_w = std::max(window_.WindowWidth(), 1);
+  const int window_h = std::max(window_.WindowHeight(), 1);
+  ui.x = cursor_x * static_cast<float>(window_.FramebufferWidth()) /
+         static_cast<float>(window_w);
+  ui.y = cursor_y * static_cast<float>(window_.FramebufferHeight()) /
+         static_cast<float>(window_h);
+  ui.pressed = window_.ConsumeMouseClick();
+  ui.toggle = window_.ConsumeEscape();
+  return ui;
+}
+
+void GlfwSessionHost::SetMenuOpen(bool open) {
+  if (menu_open_ == open) {
+    return;
+  }
+  menu_open_ = open;
+  window_.SetCursorCaptured(!open);
+  window_.CursorPosition(last_mouse_x_, last_mouse_y_);
+}
+
 bool GlfwSessionHost::ShowTouchHud() const { return false; }
 
 std::vector<application::HudRect> GlfwSessionHost::TouchHud() const { return {}; }
@@ -33,6 +60,10 @@ bool GlfwSessionHost::Edge(bool& held, bool down) {
 
 FrameInput GlfwSessionHost::SampleInput() {
   FrameInput input;
+  if (menu_open_) {
+    window_.CursorPosition(last_mouse_x_, last_mouse_y_);
+    return input;
+  }
   input.move_x = static_cast<float>(window_.KeyPressed(GLFW_KEY_D) -
                                     window_.KeyPressed(GLFW_KEY_A));
   input.move_y = static_cast<float>(window_.KeyPressed(GLFW_KEY_SPACE) -

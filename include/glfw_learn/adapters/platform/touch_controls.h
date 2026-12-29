@@ -58,6 +58,7 @@ class TouchControls {
  public:
   void Resize(float width, float height);
   void SetAiming(bool aiming);
+  void Cancel();
   void Pointer(const PointerEvent& event);
   TouchSample Consume();
   std::vector<application::HudRect> Hud() const;
