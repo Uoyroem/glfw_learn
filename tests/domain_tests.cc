@@ -9,6 +9,7 @@
 #include "glfw_learn/application/usecases.h"
 #include "glfw_learn/adapters/memory/memory_world_store.h"
 #include "glfw_learn/domain/world.h"
+#include "glfw_learn/ui/menu.h"
 
 namespace {
 
@@ -570,6 +571,23 @@ int main() {
   Expect(touch.Consume().impact_force == 2, "middle impact button strikes with force 2");
   touch.Pointer(adapters::PointerEvent{5, adapters::PointerPhase::Up, impact_x, impact_y});
   Expect(touch.Consume().impact_force == 0, "released impact button stops striking");
+
+  ui::Menu menu;
+  menu.Resize(1000.0f, 500.0f);
+  Expect(!menu.Open(), "menu starts closed");
+  Expect(menu.Draw().size() > 4, "closed menu still draws its button and label");
+  const float menu_x = (ui::kMenuButtonX + ui::kMenuButtonW * 0.5f) * 1000.0f;
+  const float menu_y = (ui::kMenuButtonY + ui::kMenuButtonH * 0.5f) * 500.0f;
+  Expect(menu.Pointer(menu_x, menu_y, true) == ui::MenuAction::None && menu.Open(),
+         "menu button opens the menu");
+  Expect(menu.BlocksPointer(10.0f, 10.0f), "open menu blocks the rest of the screen");
+  const float split_x = 0.50f * 1000.0f;
+  const float split_y = (0.36f + 0.045f) * 500.0f;
+  Expect(menu.Pointer(split_x, split_y, true) == ui::MenuAction::Split,
+         "split button returns the split action");
+  const float close_y = (0.60f + 0.045f) * 500.0f;
+  Expect(menu.Pointer(split_x, close_y, true) == ui::MenuAction::Close && !menu.Open(),
+         "continue closes the menu");
 
   const domain::Vec3i look_neg_z =
       sandbox::HorizontalGridStep(0.0f, -1.0f, domain::kGridStep);

@@ -25,7 +25,9 @@ class AndroidSessionHost final : public ISessionHost {
   int Width() const override;
   int Height() const override;
   FrameInput SampleInput() override;
+  UiInput SampleUi() override;
   void SetAiming(bool aiming) override;
+  void SetMenuOpen(bool open) override;
   bool ShowTouchHud() const override;
   std::vector<application::HudRect> TouchHud() const override;
 
@@ -37,6 +39,11 @@ class AndroidSessionHost final : public ISessionHost {
   std::function<void()> on_window_closed_;
   bool stop_ = false;
   bool active_ = false;
+  bool menu_open_ = false;
+  bool ui_down_ = false;
+  bool ui_was_down_ = false;
+  float ui_x_ = 0;
+  float ui_y_ = 0;
   int width_ = 0;
   int height_ = 0;
 };

@@ -46,6 +46,21 @@ GlfwWindow::GlfwWindow(const std::string& title, int width, int height,
   }
 
   glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+  glfwSetWindowUserPointer(window_, this);
+  glfwSetMouseButtonCallback(
+      window_, [](GLFWwindow* window, int button, int action, int) {
+        auto* self = static_cast<GlfwWindow*>(glfwGetWindowUserPointer(window));
+        if (self != nullptr && button == GLFW_MOUSE_BUTTON_LEFT &&
+            action == GLFW_PRESS) {
+          self->mouse_click_ = true;
+        }
+      });
+  glfwSetKeyCallback(window_, [](GLFWwindow* window, int key, int, int action, int) {
+    auto* self = static_cast<GlfwWindow*>(glfwGetWindowUserPointer(window));
+    if (self != nullptr && key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) {
+      self->escape_press_ = true;
+    }
+  });
 
 #if defined(GLFW_LEARN_HAS_OPENGL)
   if (api_ == GraphicsApi::OpenGL) {
@@ -86,6 +101,27 @@ bool GlfwWindow::KeyPressed(int key) const {
   return glfwGetKey(window_, key) == GLFW_PRESS;
 }
 
+bool GlfwWindow::MousePressed(int button) const {
+  return glfwGetMouseButton(window_, button) == GLFW_PRESS;
+}
+
+bool GlfwWindow::ConsumeMouseClick() {
+  const bool clicked = mouse_click_;
+  mouse_click_ = false;
+  return clicked;
+}
+
+bool GlfwWindow::ConsumeEscape() {
+  const bool pressed = escape_press_;
+  escape_press_ = false;
+  return pressed;
+}
+
+void GlfwWindow::SetCursorCaptured(bool captured) {
+  glfwSetInputMode(window_, GLFW_CURSOR,
+                   captured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+}
+
 void GlfwWindow::CursorPosition(float& x, float& y) const {
   double cursor_x = 0;
   double cursor_y = 0;
@@ -96,6 +132,20 @@ void GlfwWindow::CursorPosition(float& x, float& y) const {
 
 float GlfwWindow::TimeSeconds() const {
   return static_cast<float>(glfwGetTime());
+}
+
+int GlfwWindow::WindowWidth() const {
+  int width = 0;
+  int height = 0;
+  glfwGetWindowSize(window_, &width, &height);
+  return width;
+}
+
+int GlfwWindow::WindowHeight() const {
+  int width = 0;
+  int height = 0;
+  glfwGetWindowSize(window_, &width, &height);
+  return height;
 }
 
 int GlfwWindow::FramebufferWidth() const {

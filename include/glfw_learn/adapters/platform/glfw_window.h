@@ -20,7 +20,13 @@ class GlfwWindow {
   bool ShouldClose() const;
   void PollEvents() const;
   bool KeyPressed(int key) const;
+  bool MousePressed(int button) const;
+  bool ConsumeMouseClick();
+  bool ConsumeEscape();
+  void SetCursorCaptured(bool captured);
   void CursorPosition(float& x, float& y) const;
+  int WindowWidth() const;
+  int WindowHeight() const;
   float TimeSeconds() const;
   int FramebufferWidth() const;
   int FramebufferHeight() const;
@@ -30,6 +36,8 @@ class GlfwWindow {
  private:
   GLFWwindow* window_ = nullptr;
   GraphicsApi api_ = GraphicsApi::OpenGL;
+  bool mouse_click_ = false;
+  bool escape_press_ = false;
 };
 
 std::filesystem::path ResourcesDirectory(const char* argv0);

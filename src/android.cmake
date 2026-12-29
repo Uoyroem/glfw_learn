@@ -42,6 +42,8 @@ add_library(glfw_learn SHARED
   adapters/mesh/naive_mesher.cc
   adapters/platform/resource_loader.cc
   adapters/platform/touch_controls.cc
+  ui/menu.cc
+  ui/font.cc
   adapters/render/vulkan_section_cache.cc
   android/android_surface.cc
   android/android_host.cc

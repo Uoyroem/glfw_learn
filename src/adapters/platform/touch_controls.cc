@@ -15,6 +15,8 @@ void TouchControls::Resize(float width, float height) {
   Layout();
 }
 
+void TouchControls::Cancel() { pointers_.clear(); }
+
 void TouchControls::SetAiming(bool aiming) {
   if (aiming_ == aiming) {
     return;

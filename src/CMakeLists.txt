@@ -12,6 +12,11 @@ add_library(glfw_learn_application
   application/usecases.cc)
 target_link_libraries(glfw_learn_application PUBLIC glfw_learn_domain)
 
+add_library(glfw_learn_ui
+  ui/menu.cc
+  ui/font.cc)
+target_link_libraries(glfw_learn_ui PUBLIC glfw_learn_application)
+
 add_library(glfw_learn_adapters
   adapters/sections/section_index.cc
   adapters/mesh/naive_mesher.cc
@@ -73,7 +78,7 @@ add_executable(glfw_learn
   sandbox/camera.cc
   sandbox/session.cc
   sandbox/glfw_host.cc)
-target_link_libraries(glfw_learn PRIVATE glfw_learn_adapters)
+target_link_libraries(glfw_learn PRIVATE glfw_learn_adapters glfw_learn_ui)
 
 add_custom_command(
   TARGET glfw_learn POST_BUILD

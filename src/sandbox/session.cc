@@ -9,6 +9,7 @@
 #include "glfw_learn/domain/world.h"
 #include "glfw_learn/sandbox/camera.h"
 #include "glfw_learn/sandbox/push_direction.h"
+#include "glfw_learn/ui/menu.h"
 
 namespace glfw_learn::sandbox {
 namespace {
@@ -92,6 +93,9 @@ void RunSession(application::IWorldStore& store,
   application::PushVoxel push(store);
   application::ImpactVoxel impact(store);
   application::StepVoxelPhysics physics(store);
+  application::SplitVoxel split(store);
+  application::MergeVoxel merge(store);
+  ui::Menu menu;
 
   const int initial_height = host.Height() > 0 ? host.Height() : 1;
   const float aspect = static_cast<float>(std::max(host.Width(), 1)) /
@@ -130,7 +134,29 @@ void RunSession(application::IWorldStore& store,
       delta_time = 0.1f;
     }
     last_time = now;
-    const FrameInput input = host.SampleInput();
+    menu.Resize(static_cast<float>(width), static_cast<float>(height));
+    const UiInput ui = host.SampleUi();
+    if (ui.toggle) {
+      menu.Toggle();
+    }
+    const ui::MenuAction action = menu.Pointer(ui.x, ui.y, ui.pressed);
+    host.SetMenuOpen(menu.Open());
+
+    FrameInput input = host.SampleInput();
+    if (menu.Open() || menu.BlocksPointer(ui.x, ui.y)) {
+      input.move_x = 0;
+      input.move_y = 0;
+      input.move_z = 0;
+      input.look_dx = 0;
+      input.look_dy = 0;
+      input.paint = false;
+      input.push_x = 0;
+      input.push_y = 0;
+      input.push_z = 0;
+      input.push_forward = 0;
+      input.push_strafe = 0;
+      input.impact_force = 0;
+    }
 
     camera.SetAspect(static_cast<float>(width) / static_cast<float>(height));
     camera.Update(delta_time, input.move_x, input.move_y, input.move_z,
@@ -147,6 +173,11 @@ void RunSession(application::IWorldStore& store,
 
     const std::optional<domain::VoxelId> looked =
         PickVoxel(store.GetWorld(), camera);
+    if (looked.has_value() && action == ui::MenuAction::Split) {
+      split.Execute(*looked);
+    } else if (looked.has_value() && action == ui::MenuAction::Merge) {
+      merge.Execute(*looked);
+    }
     if (looked.has_value() && input.impact_force > 0 &&
         input.impact_force != last_impact_force) {
       impact.Execute(*looked, input.impact_force);
@@ -227,9 +258,13 @@ void RunSession(application::IWorldStore& store,
       continue;
     }
     renderer.Draw(camera.ViewProjection());
+    std::vector<application::HudRect> overlay;
     if (host.ShowTouchHud()) {
-      renderer.DrawOverlay(host.TouchHud());
+      overlay = host.TouchHud();
     }
+    const std::vector<application::HudRect> menu_rects = menu.Draw();
+    overlay.insert(overlay.end(), menu_rects.begin(), menu_rects.end());
+    renderer.DrawOverlay(overlay);
     renderer.EndFrame();
     host.PollEvents();
   }

@@ -6,6 +6,13 @@
 
 namespace glfw_learn::sandbox {
 
+struct UiInput {
+  float x = 0;
+  float y = 0;
+  bool pressed = false;
+  bool toggle = false;
+};
+
 struct FrameInput {
   float move_x = 0;
   float move_y = 0;
@@ -31,7 +38,9 @@ class ISessionHost {
   virtual int Width() const = 0;
   virtual int Height() const = 0;
   virtual FrameInput SampleInput() = 0;
+  virtual UiInput SampleUi() { return {}; }
   virtual void SetAiming(bool aiming) { (void)aiming; }
+  virtual void SetMenuOpen(bool open) { (void)open; }
   virtual bool ShowTouchHud() const = 0;
   virtual std::vector<application::HudRect> TouchHud() const = 0;
 };
