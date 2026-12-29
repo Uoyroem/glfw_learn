@@ -1,13 +1,20 @@
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <thread>
+#include <vector>
 
 #include "glfw_learn/adapters/memory/memory_world_store.h"
 #include "glfw_learn/adapters/mesh/naive_mesher.h"
 #include "glfw_learn/adapters/platform/touch_controls.h"
 #include "glfw_learn/adapters/sections/section_index.h"
+#include "glfw_learn/application/fixed_step.h"
+#include "glfw_learn/application/physics_runtime.h"
+#include "glfw_learn/application/push_machine.h"
 #include "glfw_learn/application/usecases.h"
+#include "glfw_learn/application/world_snapshot.h"
 #include "glfw_learn/domain/world.h"
 #include "glfw_learn/sandbox/push_direction.h"
 #include "glfw_learn/ui/menu.h"
@@ -21,6 +28,27 @@ void Expect(bool condition, const char* message) {
     std::cerr << "FAIL: " << message << '\n';
     ++failures;
   }
+}
+
+class CountingGpu final : public glfw_learn::application::IGpuCache {
+ public:
+  void Upload(glfw_learn::application::SectionId,
+              const glfw_learn::application::SectionMesh&) override {
+    ++uploads;
+  }
+
+  int uploads = 0;
+};
+
+bool WaitForSteps(glfw_learn::application::PhysicsRuntime& runtime,
+                  std::uint64_t steps) {
+  for (int i = 0; i < 200; ++i) {
+    if (runtime.StepsRun() >= steps) {
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return false;
 }
 
 }  // namespace
@@ -937,6 +965,187 @@ int main() {
       sandbox::HorizontalGridStep(1.0f, 0.2f, domain::kGridStep);
   Expect(look_pos_x.x == domain::kGridStep && look_pos_x.z == 0,
          "looking mostly along +X pushes forward on +X");
+
+  application::FixedStepAccumulator half_frame;
+  Expect(half_frame.Consume(1.0 / 30.0) == 2,
+         "a 1/30 s frame runs two 1/60 s physics steps");
+  Expect(half_frame.Remainder() < application::kPhysicsStepSeconds,
+         "a 1/30 s frame leaves a remainder below one step");
+
+  application::FixedStepAccumulator long_frame;
+  Expect(long_frame.Consume(0.1) == 4,
+         "a long frame runs at most four physics steps");
+  Expect(long_frame.Remainder() < application::kPhysicsStepSeconds,
+         "leftover long-frame time is sliced below one step");
+
+  adapters::MemoryWorldStore calm_store;
+  const auto calm_id =
+      calm_store.GetWorld().AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  Expect(calm_id.has_value(), "calm push body is created");
+  domain::World calm_control;
+  const auto calm_control_id =
+      calm_control.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  domain::PushIntent calm_push{true, *calm_id, {}};
+  calm_push.dir_x = 1.0;
+  domain::PushIntent calm_control_push = calm_push;
+  calm_control_push.id = *calm_control_id;
+  application::PushMachine calm_machine;
+  application::PhysicsRuntime calm_runtime(calm_store);
+  domain::PushIntent calm_held = calm_push;
+  calm_machine.Advance(true, calm_held, 0.20f);
+  const domain::PushIntent calm_intent =
+      calm_machine.Advance(true, calm_held, 0.0f);
+  calm_runtime.SetHoldIntent(calm_intent);
+  calm_runtime.RunTick(1.0 / 30.0, true);
+  calm_control.StepPhysics(application::kPhysicsStepSeconds, calm_control_push);
+  calm_control.StepPhysics(application::kPhysicsStepSeconds, calm_control_push);
+  Expect(calm_store.GetWorld().BodyOf(*calm_id)->vx ==
+             calm_control.BodyOf(*calm_control_id)->vx,
+         "calm push on a two-step frame is applied twice");
+
+  adapters::MemoryWorldStore sharp_store;
+  const auto sharp_id =
+      sharp_store.GetWorld().AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  domain::World sharp_control;
+  const auto sharp_control_id =
+      sharp_control.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  domain::PushIntent sharp_hold{true, *sharp_id, {}};
+  sharp_hold.dir_x = 1.0;
+  application::PushMachine sharp_machine;
+  application::PhysicsRuntime sharp_runtime(sharp_store);
+  sharp_machine.Advance(true, sharp_hold, 0.05f);
+  sharp_machine.Advance(false, sharp_hold, 0.0f);
+  domain::PushIntent sharp_intent;
+  Expect(sharp_machine.TakeSharp(sharp_intent),
+         "short tap emits one sharp impulse on release");
+  sharp_runtime.QueueSharp(sharp_intent);
+  sharp_runtime.SetHoldIntent({});
+  sharp_runtime.RunTick(1.0 / 30.0, true);
+  domain::PushIntent sharp_control_push = sharp_intent;
+  sharp_control_push.id = *sharp_control_id;
+  sharp_control.StepPhysics(application::kPhysicsStepSeconds,
+                            sharp_control_push);
+  sharp_control.StepPhysics(application::kPhysicsStepSeconds, {});
+  Expect(sharp_store.GetWorld().BodyOf(*sharp_id)->vx ==
+             sharp_control.BodyOf(*sharp_control_id)->vx,
+         "sharp impulse on a two-step frame changes velocity once");
+
+  adapters::MemoryWorldStore tap_store;
+  const auto tap_id =
+      tap_store.GetWorld().AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  domain::PushIntent tap_hold{true, *tap_id, {}};
+  tap_hold.dir_x = 1.0;
+  application::PushMachine tap_machine;
+  application::PhysicsRuntime tap_runtime(tap_store);
+  const domain::PushIntent tap_intent =
+      tap_machine.Advance(true, tap_hold, 0.05f);
+  domain::PushIntent unused_sharp;
+  Expect(!tap_intent.active, "short hold does not send a calm push");
+  Expect(!tap_machine.TakeSharp(unused_sharp),
+         "short hold does not fire a sharp impulse before release");
+  tap_runtime.SetHoldIntent(tap_intent);
+  tap_runtime.RunTick(1.0 / 60.0, true);
+  Expect(tap_store.GetWorld().BodyOf(*tap_id)->vx == 0.0,
+         "short hold does not push until release");
+
+  adapters::MemoryWorldStore delayed_store;
+  const auto delayed_id =
+      delayed_store.GetWorld().AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  domain::PushIntent delayed_hold{true, *delayed_id, {}};
+  delayed_hold.dir_x = 1.0;
+  application::PushMachine delayed_machine;
+  application::PhysicsRuntime delayed_runtime(delayed_store);
+  delayed_machine.Advance(true, delayed_hold, 0.05f);
+  delayed_machine.Advance(false, delayed_hold, 0.0f);
+  domain::PushIntent delayed_sharp;
+  Expect(delayed_machine.TakeSharp(delayed_sharp),
+         "release on a zero-step frame still records the sharp impulse");
+  delayed_runtime.QueueSharp(delayed_sharp);
+  delayed_runtime.RunTick(0.0, true);
+  Expect(delayed_store.GetWorld().BodyOf(*delayed_id)->vx == 0.0,
+         "sharp impulse waits when the release frame has no physics step");
+  delayed_runtime.RunTick(1.0 / 60.0, true);
+  Expect(delayed_store.GetWorld().BodyOf(*delayed_id)->vx > 0.0,
+         "pending sharp impulse applies on the next physics step");
+  const double delayed_vx = delayed_store.GetWorld().BodyOf(*delayed_id)->vx;
+  delayed_runtime.RunTick(1.0 / 60.0, true);
+  Expect(delayed_store.GetWorld().BodyOf(*delayed_id)->vx <= delayed_vx,
+         "pending sharp impulse is not applied twice");
+
+  adapters::MemoryWorldStore sync_store;
+  application::CreateDemoWorld(sync_store).Execute();
+  adapters::SectionIndex sync_sections;
+  adapters::NaiveMesher sync_mesher;
+  CountingGpu sync_gpu;
+  application::SyncPresentation sync_presentation(sync_sections, sync_mesher,
+                                                  sync_gpu);
+  const application::WorldSnapshot published =
+      application::CaptureWorldSnapshot(sync_store.GetWorld(), 1);
+  sync_presentation.Execute(published);
+  Expect(sync_gpu.uploads > 0, "published snapshot rebuilds dirty sections");
+  domain::FaceProps snapshot_paint;
+  snapshot_paint.r = 220;
+  snapshot_paint.g = 40;
+  snapshot_paint.b = 40;
+  Expect(sync_store.GetWorld().SetFace(1, domain::FaceDir::Top, snapshot_paint),
+         "live world can still journal a face change after publish");
+  sync_presentation.Execute(published);
+  const auto leftover = sync_store.DrainChanges();
+  Expect(!leftover.empty(),
+         "SyncPresentation after publish does not drain the live store");
+
+  domain::World neighbor_world;
+  const auto left = neighbor_world.AddVoxel(domain::Vec3i{63488, 0, 0}, 1, {});
+  const auto right = neighbor_world.AddVoxel(domain::Vec3i{65536, 0, 0}, 1, {});
+  Expect(left.has_value() && right.has_value(),
+         "section-boundary neighbors are created");
+  const application::WorldSnapshot neighbor_snapshot =
+      application::CaptureWorldSnapshot(neighbor_world, 1);
+  adapters::SectionIndex neighbor_sections;
+  const application::SectionId left_section{0, 0, 0};
+  const auto section_voxels = application::VoxelsOverlapping(
+      neighbor_snapshot.voxels, neighbor_sections.SnapshotBounds(left_section));
+  bool saw_left = false;
+  bool saw_right = false;
+  for (const domain::Voxel& voxel : section_voxels) {
+    saw_left = saw_left || voxel.id == *left;
+    saw_right = saw_right || voxel.id == *right;
+  }
+  Expect(saw_left && saw_right,
+         "section snapshot keeps the neighbor across the section border");
+  adapters::NaiveMesher neighbor_mesher;
+  const auto with_neighbor =
+      neighbor_mesher.Build(left_section, section_voxels);
+  std::vector<domain::Voxel> without_neighbor;
+  for (const domain::Voxel& voxel : section_voxels) {
+    if (voxel.id == *left) {
+      without_neighbor.push_back(voxel);
+    }
+  }
+  const auto missing_neighbor =
+      neighbor_mesher.Build(left_section, without_neighbor);
+  Expect(with_neighbor.indices.size() < missing_neighbor.indices.size(),
+         "missing section neighbor changes the meshed faces");
+
+  adapters::MemoryWorldStore pause_store;
+  const auto falling_id =
+      pause_store.GetWorld().AddVoxel(domain::Vec3i{0, 4096, 0}, 1, {});
+  Expect(falling_id.has_value(), "paused fall body is created");
+  application::PhysicsRuntime pause_runtime(pause_store);
+  pause_runtime.Start();
+  Expect(pause_runtime.HasLiveThread(), "physics worker starts");
+  pause_runtime.Wake(0.1, false);
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  Expect(pause_runtime.StepsRun() == 0,
+         "pause with CanDraw false does not accumulate physics steps");
+  pause_runtime.Wake(1.0 / 60.0, true);
+  Expect(WaitForSteps(pause_runtime, 1),
+         "resume after pause runs the next live frame");
+  Expect(pause_runtime.StepsRun() == 1,
+         "pause time is not caught up after CanDraw returns");
+  pause_runtime.Stop();
+  Expect(!pause_runtime.HasLiveThread(),
+         "stopping the runtime joins the physics worker");
 
   if (failures != 0) {
     std::cerr << failures << " checks failed\n";

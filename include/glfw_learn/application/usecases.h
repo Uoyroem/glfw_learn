@@ -1,6 +1,7 @@
 #pragma once
 
 #include "glfw_learn/application/ports.h"
+#include "glfw_learn/application/world_snapshot.h"
 
 namespace glfw_learn::application {
 
@@ -70,14 +71,12 @@ class StepVoxelPhysics {
 
 class SyncPresentation {
  public:
-  SyncPresentation(IWorldStore& store, ISectionIndex& sections, IMesher& mesher,
-                   IGpuCache& gpu)
-      : store_(store), sections_(sections), mesher_(mesher), gpu_(gpu) {}
+  SyncPresentation(ISectionIndex& sections, IMesher& mesher, IGpuCache& gpu)
+      : sections_(sections), mesher_(mesher), gpu_(gpu) {}
 
-  void Execute();
+  void Execute(const WorldSnapshot& snapshot);
 
  private:
-  IWorldStore& store_;
   ISectionIndex& sections_;
   IMesher& mesher_;
   IGpuCache& gpu_;

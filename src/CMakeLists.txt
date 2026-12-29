@@ -12,9 +12,16 @@ target_include_directories(glfw_learn_domain PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(glfw_learn_domain PRIVATE EnTT::EnTT)
 
+find_package(Threads REQUIRED)
+
 add_library(glfw_learn_application
-  application/usecases.cc)
-target_link_libraries(glfw_learn_application PUBLIC glfw_learn_domain)
+  application/usecases.cc
+  application/fixed_step.cc
+  application/push_machine.cc
+  application/world_snapshot.cc
+  application/physics_runtime.cc)
+target_link_libraries(glfw_learn_application PUBLIC glfw_learn_domain
+                                                   Threads::Threads)
 
 add_library(glfw_learn_ui
   ui/menu.cc

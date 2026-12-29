@@ -39,6 +39,10 @@ add_library(glfw_learn SHARED
   domain/world.cc
   domain/systems.cc
   application/usecases.cc
+  application/fixed_step.cc
+  application/push_machine.cc
+  application/world_snapshot.cc
+  application/physics_runtime.cc
   adapters/sections/section_index.cc
   adapters/mesh/naive_mesher.cc
   adapters/platform/resource_loader.cc

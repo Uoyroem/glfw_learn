@@ -67,17 +67,17 @@ int StepVoxelPhysics::Execute(double dt, domain::PushIntent push) {
   return store_.GetWorld().StepPhysics(dt, push);
 }
 
-void SyncPresentation::Execute() {
-  const std::vector<domain::WorldChange> changes = store_.DrainChanges();
-  if (changes.empty()) {
+void SyncPresentation::Execute(const WorldSnapshot& snapshot) {
+  if (snapshot.changes.empty()) {
     return;
   }
 
-  const std::vector<SectionId> dirty = sections_.DirtySections(changes);
+  const std::vector<SectionId> dirty =
+      sections_.DirtySections(snapshot.changes);
   for (const SectionId id : dirty) {
-    const std::vector<domain::Voxel> snapshot =
-        store_.GetWorld().Overlapping(sections_.SnapshotBounds(id));
-    gpu_.Upload(id, mesher_.Build(id, snapshot));
+    const std::vector<domain::Voxel> section_voxels =
+        VoxelsOverlapping(snapshot.voxels, sections_.SnapshotBounds(id));
+    gpu_.Upload(id, mesher_.Build(id, section_voxels));
   }
 }
 
