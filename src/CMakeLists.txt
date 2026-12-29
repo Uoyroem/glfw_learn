@@ -4,9 +4,13 @@
 endif()
 
 add_library(glfw_learn_domain
-  domain/world.cc)
+  domain/world.cc
+  domain/systems.cc)
 target_include_directories(glfw_learn_domain PUBLIC
   "${CMAKE_SOURCE_DIR}/include")
+target_include_directories(glfw_learn_domain PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(glfw_learn_domain PRIVATE EnTT::EnTT)
 
 add_library(glfw_learn_application
   application/usecases.cc)

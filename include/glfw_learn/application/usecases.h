@@ -16,7 +16,8 @@ class CreateDemoWorld {
 class PaintVoxelFace {
  public:
   explicit PaintVoxelFace(IWorldStore& store) : store_(store) {}
-  bool Execute(domain::VoxelId id, domain::FaceDir face, domain::FaceProps props);
+  bool Execute(domain::VoxelId id, domain::FaceDir face,
+               domain::FaceProps props);
 
  private:
   IWorldStore& store_;
@@ -61,7 +62,7 @@ class ImpactVoxel {
 class StepVoxelPhysics {
  public:
   explicit StepVoxelPhysics(IWorldStore& store) : store_(store) {}
-  int Execute();
+  int Execute(double dt, domain::PushIntent push = {});
 
  private:
   IWorldStore& store_;

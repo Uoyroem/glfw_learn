@@ -80,6 +80,50 @@ struct FaceProps {
 
 using VoxelId = std::uint32_t;
 
+enum class VoxelTypeId : std::uint8_t {
+  Plain = 0,
+  Ground = 1,
+  Crate = 2,
+};
+
+inline constexpr double kGravity = 4096.0;
+inline constexpr double kPushAccel = 8192.0;
+inline constexpr double kPlainDensity = 1.0;
+inline constexpr double kCrateDensity = 2.0;
+inline constexpr double kPlainFriction = 0.35;
+inline constexpr double kCrateFriction = 0.70;
+inline constexpr double kGroundFriction = 0.80;
+inline constexpr int kMaxPushStepsPerFrame = 64;
+inline constexpr int kMaxFallStepsPerFrame = 48;
+
+inline bool IsKnownVoxelType(VoxelTypeId type) {
+  return type == VoxelTypeId::Plain || type == VoxelTypeId::Ground ||
+         type == VoxelTypeId::Crate;
+}
+
+inline double MassFromDensity(double density, int extent) {
+  const double size = static_cast<double>(extent);
+  return density * size * size * size;
+}
+
+struct PushIntent {
+  bool active = false;
+  VoxelId id = 0;
+  Vec3i delta{};
+};
+
+struct BodyState {
+  VoxelTypeId type = VoxelTypeId::Plain;
+  bool is_static = false;
+  bool splittable = false;
+  double density = kPlainDensity;
+  double mass = 1.0;
+  double friction = kPlainFriction;
+  double vx = 0;
+  double vy = 0;
+  double vz = 0;
+};
+
 inline bool IsPowerOfTwoSize(int size) {
   return size >= kMinVoxelSize && size <= kMaxVoxelSize &&
          (size & (size - 1)) == 0;
@@ -128,6 +172,7 @@ struct Voxel {
   VoxelId id = 0;
   Vec3i origin{};
   int size = 2;
+  VoxelTypeId type = VoxelTypeId::Plain;
   FaceProps faces[kFaceCount]{};
 
   int Extent() const { return VoxelExtent(size); }

@@ -22,6 +22,7 @@ find_program(GLSLANG_VALIDATOR glslangValidator)
 add_subdirectory(vendors/glfw)
 add_subdirectory(vendors/glad/cmake)
 add_subdirectory(vendors/glm)
+add_subdirectory(vendors/entt)
 glad_add_library(glad API gl:core=4.2)
 
 add_subdirectory(src)

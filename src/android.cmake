@@ -37,6 +37,7 @@ add_custom_target(glfw_learn_android_shaders DEPENDS
 
 add_library(glfw_learn SHARED
   domain/world.cc
+  domain/systems.cc
   application/usecases.cc
   adapters/sections/section_index.cc
   adapters/mesh/naive_mesher.cc
@@ -56,7 +57,11 @@ target_include_directories(glfw_learn PRIVATE
   "${CMAKE_SOURCE_DIR}/include"
   "${CMAKE_SOURCE_DIR}/src"
   "${CMAKE_SOURCE_DIR}/vendors/glm"
+  "${CMAKE_SOURCE_DIR}/vendors/entt/src"
   "${ANDROID_NDK}/sources/android/native_app_glue")
+set_target_properties(glfw_learn PROPERTIES
+  CXX_STANDARD 20
+  CXX_STANDARD_REQUIRED ON)
 target_compile_definitions(glfw_learn PRIVATE VK_USE_PLATFORM_ANDROID_KHR)
 target_compile_options(glfw_learn PRIVATE -fexceptions -frtti)
 target_link_libraries(glfw_learn PRIVATE android log vulkan)
