@@ -112,6 +112,8 @@ inline constexpr double kCrateFriction = 0.70;
 inline constexpr double kCrateKineticFriction = 0.50;
 inline constexpr double kGroundFriction = 0.80;
 inline constexpr double kGroundKineticFriction = 0.60;
+inline constexpr double kMaxSpeedMps = 20.0;
+inline constexpr double kMaxSpeed = CellsFromMeters(kMaxSpeedMps);
 inline constexpr int kMaxPushStepsPerFrame = 64;
 inline constexpr int kMaxFallStepsPerFrame = 48;
 

@@ -215,6 +215,9 @@ void RunSession(application::IWorldStore& store,
       push_hold += delta_time;
       last_push_id = *looked;
       last_push_intent = intent;
+      if (push_hold < domain::kSharpPushSeconds) {
+        intent.active = false;
+      }
     } else if (push_hold > 0.0f && push_hold < domain::kSharpPushSeconds &&
                last_push_id != 0) {
       intent = last_push_intent;

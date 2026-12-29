@@ -259,6 +259,13 @@ std::optional<std::vector<VoxelId>> World::Split(VoxelId id) {
   }
 
   const std::optional<BodyState> parent_body = BodyOf(parent.id);
+  StepRemainder parent_remainder{};
+  if (const auto parent_entity = impl_->entities.find(parent.id);
+      parent_entity != impl_->entities.end() &&
+      impl_->registry.all_of<StepRemainder>(parent_entity->second)) {
+    parent_remainder =
+        impl_->registry.get<StepRemainder>(parent_entity->second);
+  }
   std::vector<Voxel> children;
   children.reserve(8);
   for (const Vec3i origin : OctetOrigins(parent.origin, child_extent)) {
@@ -303,6 +310,14 @@ std::optional<std::vector<VoxelId>> World::Split(VoxelId id) {
       velocity.x = parent_body->vx;
       velocity.y = parent_body->vy;
       velocity.z = parent_body->vz;
+    }
+    if (impl_->registry.all_of<PrevHoriz>(entity->second)) {
+      PrevHoriz& prev = impl_->registry.get<PrevHoriz>(entity->second);
+      prev.x = parent_body->vx;
+      prev.z = parent_body->vz;
+    }
+    if (impl_->registry.all_of<StepRemainder>(entity->second)) {
+      impl_->registry.get<StepRemainder>(entity->second) = parent_remainder;
     }
   }
   return ids;
@@ -429,6 +444,11 @@ std::optional<VoxelId> World::Merge(VoxelId id) {
       velocity.x = sample_body.vx;
       velocity.y = sample_body.vy;
       velocity.z = sample_body.vz;
+    }
+    if (impl_->registry.all_of<PrevHoriz>(entity->second)) {
+      PrevHoriz& prev = impl_->registry.get<PrevHoriz>(entity->second);
+      prev.x = sample_body.vx;
+      prev.z = sample_body.vz;
     }
   }
   return parent_id;
@@ -612,6 +632,8 @@ void World::BindBody(VoxelId id, VoxelTypeId type, int extent) {
     impl_->registry.emplace<Static>(entity);
     impl_->registry.emplace<Friction>(
         entity, Friction{kGroundFriction, kGroundKineticFriction});
+    impl_->registry.emplace<Velocity>(entity);
+    impl_->registry.emplace<PrevHoriz>(entity);
     return;
   }
 
