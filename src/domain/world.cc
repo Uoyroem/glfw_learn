@@ -74,11 +74,14 @@ World::World() : impl_(std::make_unique<Impl>()) {}
 World::~World() = default;
 
 std::optional<VoxelId> World::AddVoxel(Vec3i origin, int level, FaceProps fill,
-                                       VoxelTypeId type) {
+                                       VoxelTypeId type, Emissive emissive) {
   const int size = SizeCodeFromLevel(level);
   const int extent = VoxelExtent(size);
   if (extent <= 0 || !IsAligned(origin, extent) || !IsKnownVoxelType(type)) {
     return std::nullopt;
+  }
+  if (emissive.level > kMaxLightLevel) {
+    emissive.level = kMaxLightLevel;
   }
 
   Voxel voxel;
@@ -86,6 +89,7 @@ std::optional<VoxelId> World::AddVoxel(Vec3i origin, int level, FaceProps fill,
   voxel.origin = origin;
   voxel.size = size;
   voxel.type = type;
+  voxel.emissive = emissive;
   for (FaceProps& face : voxel.faces) {
     face = fill;
   }
@@ -99,6 +103,7 @@ std::optional<VoxelId> World::AddVoxel(Vec3i origin, int level, FaceProps fill,
   BindBody(voxel.id, type, extent);
   changes_.push_back(
       WorldChange{ChangeKind::Created, voxel.id, voxel.Bounds()});
+  light_dirty_ = true;
   ++next_id_;
   return voxel.id;
 }
@@ -113,6 +118,7 @@ bool World::RemoveVoxel(VoxelId id) {
   UnbindBody(id);
   changes_.push_back(WorldChange{ChangeKind::Removed, id, it->second.Bounds()});
   voxels_.erase(it);
+  light_dirty_ = true;
   return true;
 }
 
@@ -237,6 +243,7 @@ bool World::PushChain(VoxelId id, Vec3i delta, std::vector<VoxelId>& moved) {
                                    Union(old_bounds, voxel.Bounds())});
   }
   moved = std::move(group);
+  light_dirty_ = true;
   return true;
 }
 
@@ -273,6 +280,7 @@ std::optional<std::vector<VoxelId>> World::Split(VoxelId id) {
     child.origin = origin;
     child.size = child_size;
     child.type = parent.type;
+    child.emissive = parent.emissive;
     for (int face = 0; face < kFaceCount; ++face) {
       child.faces[face] = parent.faces[face];
     }
@@ -368,13 +376,15 @@ std::optional<VoxelId> World::Merge(VoxelId id) {
   parent.origin = *parent_origin;
   parent.size = parent_size;
   parent.type = seed.type;
+  parent.emissive = seed.emissive;
   const std::array<Vec3i, 8> origins =
       OctetOrigins(parent.origin, child_extent);
   std::array<const Voxel*, 8> children{};
   std::array<BodyState, 8> child_bodies{};
   for (std::size_t i = 0; i < origins.size(); ++i) {
     children[i] = FindExact(origins[i], seed.size);
-    if (children[i] == nullptr || children[i]->type != seed.type) {
+    if (children[i] == nullptr || children[i]->type != seed.type ||
+        !SameEmissive(children[i]->emissive, seed.emissive)) {
       return std::nullopt;
     }
     const std::optional<BodyState> body = BodyOf(children[i]->id);
@@ -619,6 +629,7 @@ VoxelId World::Insert(Voxel voxel) {
   BindBody(voxel.id, voxel.type, voxel.Extent());
   changes_.push_back(
       WorldChange{ChangeKind::Created, voxel.id, voxel.Bounds()});
+  light_dirty_ = true;
   ++next_id_;
   return voxel.id;
 }

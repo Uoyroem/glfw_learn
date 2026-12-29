@@ -78,6 +78,47 @@ struct FaceProps {
   std::uint8_t light = 255;
 };
 
+inline constexpr int kMaxLightLevel = 15;
+inline constexpr int kLightStepCells = 256;
+inline constexpr int kAmbientLight = 4;
+inline constexpr int kMaxLightReachCells = kMaxLightLevel * kLightStepCells;
+inline constexpr int kMaxLightSamplesPerFace = 16;
+
+struct Emissive {
+  std::uint8_t r = 0;
+  std::uint8_t g = 0;
+  std::uint8_t b = 0;
+  std::uint8_t level = 0;
+};
+
+struct LightRgb {
+  std::uint8_t r = 0;
+  std::uint8_t g = 0;
+  std::uint8_t b = 0;
+};
+
+struct LightCell {
+  Vec3i cell{};
+  LightRgb light{};
+};
+
+inline bool SameEmissive(Emissive a, Emissive b) {
+  return a.r == b.r && a.g == b.g && a.b == b.b && a.level == b.level;
+}
+
+inline int SnapLightCell(int value) {
+  if (value >= 0) {
+    return (value / kLightStepCells) * kLightStepCells;
+  }
+  return -(((-value) + kLightStepCells - 1) / kLightStepCells) *
+         kLightStepCells;
+}
+
+inline Vec3i SnapLightCell(Vec3i cell) {
+  return Vec3i{SnapLightCell(cell.x), SnapLightCell(cell.y),
+               SnapLightCell(cell.z)};
+}
+
 using VoxelId = std::uint32_t;
 
 enum class VoxelTypeId : std::uint8_t {
@@ -205,6 +246,7 @@ struct Voxel {
   Vec3i origin{};
   int size = 2;
   VoxelTypeId type = VoxelTypeId::Plain;
+  Emissive emissive{};
   FaceProps faces[kFaceCount]{};
 
   int Extent() const { return VoxelExtent(size); }
@@ -220,7 +262,7 @@ struct EditGrid {
   int size = 2;
 };
 
-enum class ChangeKind { Created, Removed, FaceChanged, Moved };
+enum class ChangeKind { Created, Removed, FaceChanged, Moved, LightUpdated };
 
 struct WorldChange {
   ChangeKind kind = ChangeKind::Created;

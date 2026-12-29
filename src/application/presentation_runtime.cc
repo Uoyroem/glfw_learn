@@ -8,7 +8,8 @@ namespace {
 bool IsStructural(domain::ChangeKind kind) {
   return kind == domain::ChangeKind::Created ||
          kind == domain::ChangeKind::Removed ||
-         kind == domain::ChangeKind::FaceChanged;
+         kind == domain::ChangeKind::FaceChanged ||
+         kind == domain::ChangeKind::LightUpdated;
 }
 
 }  // namespace
@@ -55,7 +56,7 @@ void PresentationRuntime::Bootstrap(const WorldSnapshot& snapshot) {
   for (const SectionId id : dirty) {
     const std::vector<domain::Voxel> section_voxels =
         VoxelsOverlapping(snapshot.voxels, sections_.SnapshotBounds(id));
-    gpu_.Upload(id, mesher_.Build(id, section_voxels));
+    gpu_.Upload(id, mesher_.Build(id, section_voxels, snapshot.lights));
     SectionState& state = states_[id];
     state.gpu_generation = snapshot.generation;
     state.mesh_pending = false;

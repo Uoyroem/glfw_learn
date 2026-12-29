@@ -1182,8 +1182,8 @@ int main() {
   adapters::SectionIndex stale_sections;
   adapters::NaiveMesher stale_mesher;
   CountingGpu stale_gpu;
-  application::PresentationRuntime stale_presentation(
-      stale_sections, stale_mesher, stale_gpu);
+  application::PresentationRuntime stale_presentation(stale_sections,
+                                                      stale_mesher, stale_gpu);
   domain::WorldChange stale_change;
   stale_change.kind = domain::ChangeKind::Moved;
   stale_change.bounds =
@@ -1295,6 +1295,137 @@ int main() {
   pause_runtime.Stop();
   Expect(!pause_runtime.HasLiveThread(),
          "stopping the runtime joins the physics worker");
+
+  domain::World lit;
+  const auto lamp =
+      lit.AddVoxel(domain::Vec3i{0, 0, 0}, 12, {}, domain::VoxelTypeId::Plain,
+                   domain::Emissive{255, 255, 255, 15});
+  Expect(lamp.has_value(), "emissive level-12 lamp is created");
+  lit.RebuildLight();
+  const domain::LightRgb seed_lamp =
+      lit.LightAt(domain::Vec3i{domain::kLightStepCells, 0, 0});
+  const domain::LightRgb near_lamp =
+      lit.LightAt(domain::Vec3i{domain::kLightStepCells * 2, 0, 0});
+  Expect(seed_lamp.r == 15 && near_lamp.r == 14 && near_lamp.g == 14 &&
+             near_lamp.b == 14,
+         "one light step away from a level-15 lamp is level 14");
+
+  domain::World blocked;
+  blocked.AddVoxel(domain::Vec3i{0, 0, 0}, 12, {}, domain::VoxelTypeId::Plain,
+                   domain::Emissive{255, 0, 0, 15});
+  for (int y = -2048; y <= 2048; y += 2048) {
+    for (int z = -2048; z <= 2048; z += 2048) {
+      blocked.AddVoxel(domain::Vec3i{2048, y, z}, 1, {},
+                       domain::VoxelTypeId::Ground);
+    }
+  }
+  blocked.RebuildLight();
+  const domain::LightRgb behind =
+      blocked.LightAt(domain::Vec3i{2048 + 256, 0, 0});
+  Expect(behind.r == 0 && behind.g == 0 && behind.b == 0,
+         "solid wall blocks light behind it");
+
+  domain::World mixed_light;
+  mixed_light.AddVoxel(domain::Vec3i{0, 0, 0}, 12, {},
+                       domain::VoxelTypeId::Plain,
+                       domain::Emissive{255, 0, 0, 15});
+  mixed_light.AddVoxel(domain::Vec3i{domain::kLightStepCells * 2, 0, 0}, 12, {},
+                       domain::VoxelTypeId::Plain,
+                       domain::Emissive{0, 0, 255, 15});
+  mixed_light.RebuildLight();
+  const domain::LightRgb overlap =
+      mixed_light.LightAt(domain::Vec3i{domain::kLightStepCells, 0, 0});
+  Expect(overlap.r >= 14 && overlap.b >= 14,
+         "overlapping colored lights combine by channel max");
+
+  domain::World moving_lamp;
+  const auto lamp_mover = moving_lamp.AddVoxel(
+      domain::Vec3i{0, 0, 0}, 12, {}, domain::VoxelTypeId::Plain,
+      domain::Emissive{0, 255, 0, 15});
+  moving_lamp.RebuildLight();
+  Expect(lamp_mover.has_value() &&
+             moving_lamp.Push(*lamp_mover,
+                              domain::Vec3i{domain::kGridStep, 0, 0}),
+         "emissive voxel can move by one cell");
+  moving_lamp.RebuildLight();
+  const domain::LightRgb old_spot =
+      moving_lamp.LightAt(domain::Vec3i{-domain::kLightStepCells, 0, 0});
+  const domain::LightRgb new_spot = moving_lamp.LightAt(
+      domain::Vec3i{domain::kGridStep + domain::kLightStepCells, 0, 0});
+  Expect(new_spot.g >= old_spot.g, "moving a lamp keeps light on the new side");
+
+  domain::World split_lamp;
+  const auto split_id = split_lamp.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {},
+                                            domain::VoxelTypeId::Plain,
+                                            domain::Emissive{255, 180, 40, 8});
+  const auto children = split_lamp.Split(*split_id);
+  bool children_glow = children.has_value() && children->size() == 8;
+  if (children_glow) {
+    for (const domain::VoxelId child : *children) {
+      children_glow =
+          children_glow && split_lamp.Find(child)->emissive.level == 8;
+    }
+  }
+  Expect(children_glow, "split copies emission to every child");
+
+  domain::World merge_lamp;
+  domain::Emissive glow{255, 180, 40, 8};
+  for (int z = 0; z < 2; ++z) {
+    for (int y = 0; y < 2; ++y) {
+      for (int x = 0; x < 2; ++x) {
+        merge_lamp.AddVoxel(domain::Vec3i{x * 1024, y * 1024, z * 1024}, 2, {},
+                            domain::VoxelTypeId::Plain, glow);
+      }
+    }
+  }
+  const auto odd = merge_lamp.Find(1);
+  Expect(odd != nullptr, "merge emission fixture exists");
+  merge_lamp.SetEmissive(1, domain::Emissive{10, 20, 30, 4});
+  Expect(!merge_lamp.Merge(1).has_value(),
+         "merge refuses children with different emission");
+
+  domain::World mesh_lit;
+  mesh_lit.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  mesh_lit.AddVoxel(domain::Vec3i{2048, 0, 0}, 12, {},
+                    domain::VoxelTypeId::Plain,
+                    domain::Emissive{255, 255, 255, 15});
+  mesh_lit.RebuildLight();
+  adapters::NaiveMesher light_mesher;
+  const auto unlit_mesh =
+      light_mesher.Build(application::SectionId{0, 0, 0}, mesh_lit.All());
+  const auto lit_mesh = light_mesher.Build(
+      application::SectionId{0, 0, 0}, mesh_lit.All(), mesh_lit.LightCells());
+  float unlit_max = 0;
+  float lit_max = 0;
+  for (const auto& vertex : unlit_mesh.vertices) {
+    unlit_max = std::max(unlit_max, vertex.r + vertex.g + vertex.b);
+  }
+  for (const auto& vertex : lit_mesh.vertices) {
+    lit_max = std::max(lit_max, vertex.r + vertex.g + vertex.b);
+  }
+  Expect(lit_max > unlit_max, "mesher makes a lit face brighter than ambient");
+
+  domain::World border_light;
+  border_light.AddVoxel(domain::Vec3i{65536 - 1, 0, 0}, 12, {},
+                        domain::VoxelTypeId::Plain,
+                        domain::Emissive{255, 255, 255, 15});
+  const auto light_snapshot =
+      application::CaptureWorldSnapshot(border_light, 1);
+  bool saw_light_update = false;
+  for (const domain::WorldChange& change : light_snapshot.changes) {
+    saw_light_update =
+        saw_light_update || change.kind == domain::ChangeKind::LightUpdated;
+  }
+  adapters::SectionIndex light_sections;
+  const auto light_dirty = light_sections.DirtySections(light_snapshot.changes);
+  bool saw_left_section = false;
+  bool saw_right_section = false;
+  for (const application::SectionId id : light_dirty) {
+    saw_left_section = saw_left_section || id.x == 0;
+    saw_right_section = saw_right_section || id.x == 1;
+  }
+  Expect(saw_light_update && saw_left_section && saw_right_section,
+         "light update near a section border dirties both sections");
 
   if (failures != 0) {
     std::cerr << failures << " checks failed\n";

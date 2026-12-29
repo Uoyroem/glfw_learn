@@ -9,6 +9,9 @@ class NaiveMesher final : public application::IMesher {
   application::SectionMesh Build(
       application::SectionId id,
       const std::vector<domain::Voxel>& snapshot) const override;
+  application::SectionMesh Build(
+      application::SectionId id, const std::vector<domain::Voxel>& snapshot,
+      const std::vector<domain::LightCell>& lights) const override;
 };
 
 }  // namespace glfw_learn::adapters

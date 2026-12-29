@@ -1,6 +1,7 @@
 #include "glfw_learn/adapters/mesh/naive_mesher.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <unordered_map>
 #include <unordered_set>
@@ -27,7 +28,8 @@ int FloorDiv(int value, int divisor) {
 
 std::uint64_t CellKey(int x, int y, int z) {
   const auto pack = [](int value) {
-    return static_cast<std::uint64_t>(static_cast<std::uint32_t>(value) & 0x1fffffu);
+    return static_cast<std::uint64_t>(static_cast<std::uint32_t>(value) &
+                                      0x1fffffu);
   };
   return pack(x) | (pack(y) << 21) | (pack(z) << 42);
 }
@@ -125,7 +127,8 @@ bool Intersect(const FaceRect& a, const FaceRect& b, FaceRect& hit) {
   return hit.u0 < hit.u1 && hit.v0 < hit.v1;
 }
 
-void Subtract(const FaceRect& src, const FaceRect& cut, std::vector<FaceRect>& out) {
+void Subtract(const FaceRect& src, const FaceRect& cut,
+              std::vector<FaceRect>& out) {
   FaceRect hit;
   if (!Intersect(src, cut, hit)) {
     out.push_back(src);
@@ -233,16 +236,81 @@ void FaceShade(domain::FaceDir face, float& shade) {
   }
 }
 
-void EmitQuad(application::SectionMesh& mesh, const domain::Voxel& voxel,
-              domain::FaceDir face, int u0, int v0, int u1, int v1) {
+class LightIndex {
+ public:
+  explicit LightIndex(const std::vector<domain::LightCell>& lights) {
+    for (const domain::LightCell& cell : lights) {
+      lights_[Key(cell.cell)] = cell.light;
+    }
+  }
+
+  domain::LightRgb At(domain::Vec3i cell) const {
+    const auto found = lights_.find(Key(domain::SnapLightCell(cell)));
+    return found == lights_.end() ? domain::LightRgb{} : found->second;
+  }
+
+ private:
+  static std::uint64_t Key(domain::Vec3i cell) {
+    const auto pack = [](int value) {
+      return static_cast<std::uint64_t>(static_cast<std::uint32_t>(value) &
+                                        0x1fffffu);
+    };
+    return pack(cell.x) | (pack(cell.y) << 21) | (pack(cell.z) << 42);
+  }
+
+  std::unordered_map<std::uint64_t, domain::LightRgb> lights_;
+};
+
+domain::Vec3i FaceLightProbe(const domain::Voxel& voxel, domain::FaceDir face,
+                             int u, int v) {
+  const domain::Aabb box = voxel.Bounds();
+  switch (face) {
+    case domain::FaceDir::Front:
+      return domain::Vec3i{u, v, box.max.z};
+    case domain::FaceDir::Back:
+      return domain::Vec3i{u, v, box.min.z - 1};
+    case domain::FaceDir::Top:
+      return domain::Vec3i{u, box.max.y, v};
+    case domain::FaceDir::Bottom:
+      return domain::Vec3i{u, box.min.y - 1, v};
+    case domain::FaceDir::Right:
+      return domain::Vec3i{box.max.x, u, v};
+    case domain::FaceDir::Left:
+      return domain::Vec3i{box.min.x - 1, u, v};
+  }
+  return voxel.origin;
+}
+
+float Clamp01(float value) { return std::max(0.0f, std::min(1.0f, value)); }
+
+void LitColor(const domain::Voxel& voxel, domain::FaceDir face,
+              domain::LightRgb received, float& r, float& g, float& b) {
   const domain::FaceProps props = voxel.faces[static_cast<int>(face)];
   float shade = 0.72f;
   FaceShade(face, shade);
-  const float light = props.light / 255.0f * shade;
-  const float r = props.r / 255.0f * light;
-  const float g = props.g / 255.0f * light;
-  const float b = props.b / 255.0f * light;
+  const float scale = 1.0f / static_cast<float>(domain::kMaxLightLevel);
+  r = props.r / 255.0f * shade *
+      Clamp01((domain::kAmbientLight + received.r) * scale);
+  g = props.g / 255.0f * shade *
+      Clamp01((domain::kAmbientLight + received.g) * scale);
+  b = props.b / 255.0f * shade *
+      Clamp01((domain::kAmbientLight + received.b) * scale);
+  if (voxel.emissive.level > 0) {
+    const float boost =
+        static_cast<float>(voxel.emissive.level) * scale * 0.65f;
+    r = Clamp01(r + voxel.emissive.r / 255.0f * boost);
+    g = Clamp01(g + voxel.emissive.g / 255.0f * boost);
+    b = Clamp01(b + voxel.emissive.b / 255.0f * boost);
+  }
+}
 
+bool SameLight(domain::LightRgb a, domain::LightRgb b) {
+  return a.r == b.r && a.g == b.g && a.b == b.b;
+}
+
+void EmitQuad(application::SectionMesh& mesh, const domain::Voxel& voxel,
+              domain::FaceDir face, int u0, int v0, int u1, int v1, float r,
+              float g, float b) {
   const float x0 = static_cast<float>(voxel.origin.x);
   const float y0 = static_cast<float>(voxel.origin.y);
   const float z0 = static_cast<float>(voxel.origin.z);
@@ -257,10 +325,14 @@ void EmitQuad(application::SectionMesh& mesh, const domain::Voxel& voxel,
   application::MeshVertex corners[4]{};
   switch (face) {
     case domain::FaceDir::Front:
-      corners[0] = {fu0, fv0, static_cast<float>(voxel.origin.z + extent), r, g, b};
-      corners[1] = {fu1, fv0, static_cast<float>(voxel.origin.z + extent), r, g, b};
-      corners[2] = {fu1, fv1, static_cast<float>(voxel.origin.z + extent), r, g, b};
-      corners[3] = {fu0, fv1, static_cast<float>(voxel.origin.z + extent), r, g, b};
+      corners[0] = {fu0, fv0, static_cast<float>(voxel.origin.z + extent),
+                    r,   g,   b};
+      corners[1] = {fu1, fv0, static_cast<float>(voxel.origin.z + extent),
+                    r,   g,   b};
+      corners[2] = {fu1, fv1, static_cast<float>(voxel.origin.z + extent),
+                    r,   g,   b};
+      corners[3] = {fu0, fv1, static_cast<float>(voxel.origin.z + extent),
+                    r,   g,   b};
       break;
     case domain::FaceDir::Back:
       corners[0] = {fu1, fv0, z0, r, g, b};
@@ -295,13 +367,72 @@ void EmitQuad(application::SectionMesh& mesh, const domain::Voxel& voxel,
   }
 
   const std::uint32_t base = static_cast<std::uint32_t>(mesh.vertices.size());
-  mesh.vertices.insert(mesh.vertices.end(), std::begin(corners), std::end(corners));
+  mesh.vertices.insert(mesh.vertices.end(), std::begin(corners),
+                       std::end(corners));
   mesh.indices.insert(mesh.indices.end(),
                       {base, base + 1, base + 2, base, base + 2, base + 3});
 }
 
+void EmitLitRect(application::SectionMesh& mesh, const domain::Voxel& voxel,
+                 domain::FaceDir face, const FaceRect& rect,
+                 const LightIndex& lights) {
+  const int width = std::max(1, rect.u1 - rect.u0);
+  const int height = std::max(1, rect.v1 - rect.v0);
+  int steps_u = std::max(
+      1, (width + domain::kLightStepCells - 1) / domain::kLightStepCells);
+  int steps_v = std::max(
+      1, (height + domain::kLightStepCells - 1) / domain::kLightStepCells);
+  steps_u = std::min(steps_u, domain::kMaxLightSamplesPerFace);
+  steps_v = std::min(steps_v, domain::kMaxLightSamplesPerFace);
+
+  std::vector<domain::LightRgb> samples;
+  samples.reserve(static_cast<std::size_t>(steps_u * steps_v));
+  bool uniform = true;
+  domain::LightRgb first{};
+  for (int v = 0; v < steps_v; ++v) {
+    for (int u = 0; u < steps_u; ++u) {
+      const int su = rect.u0 + (u * width) / steps_u + width / (steps_u * 2);
+      const int sv = rect.v0 + (v * height) / steps_v + height / (steps_v * 2);
+      const domain::LightRgb sample =
+          lights.At(FaceLightProbe(voxel, face, su, sv));
+      if (samples.empty()) {
+        first = sample;
+      } else if (!SameLight(first, sample)) {
+        uniform = false;
+      }
+      samples.push_back(sample);
+    }
+  }
+
+  if (uniform || steps_u * steps_v == 1) {
+    float r = 1;
+    float g = 1;
+    float b = 1;
+    LitColor(voxel, face, first, r, g, b);
+    EmitQuad(mesh, voxel, face, rect.u0, rect.v0, rect.u1, rect.v1, r, g, b);
+    return;
+  }
+
+  for (int v = 0; v < steps_v; ++v) {
+    for (int u = 0; u < steps_u; ++u) {
+      const int u0 = rect.u0 + (u * width) / steps_u;
+      const int v0 = rect.v0 + (v * height) / steps_v;
+      const int u1 = rect.u0 + ((u + 1) * width) / steps_u;
+      const int v1 = rect.v0 + ((v + 1) * height) / steps_v;
+      float r = 1;
+      float g = 1;
+      float b = 1;
+      LitColor(voxel, face, samples[static_cast<std::size_t>(v * steps_u + u)],
+               r, g, b);
+      EmitQuad(mesh, voxel, face, u0, v0, std::max(u0 + 1, u1),
+               std::max(v0 + 1, v1), r, g, b);
+    }
+  }
+}
+
 void EmitVisibleFace(application::SectionMesh& mesh, const domain::Voxel& voxel,
-                     domain::FaceDir face, const SnapshotIndex& index) {
+                     domain::FaceDir face, const SnapshotIndex& index,
+                     const LightIndex& lights) {
   std::vector<FaceRect> visible{FaceBounds(voxel, face)};
   std::vector<std::size_t> candidates;
   index.Collect(FaceProbeBounds(voxel, face), candidates);
@@ -326,7 +457,7 @@ void EmitVisibleFace(application::SectionMesh& mesh, const domain::Voxel& voxel,
   }
 
   for (const FaceRect& rect : visible) {
-    EmitQuad(mesh, voxel, face, rect.u0, rect.v0, rect.u1, rect.v1);
+    EmitLitRect(mesh, voxel, face, rect, lights);
   }
 }
 
@@ -340,14 +471,22 @@ bool VoxelStartsInSection(const domain::Voxel& voxel,
 application::SectionMesh NaiveMesher::Build(
     application::SectionId id,
     const std::vector<domain::Voxel>& snapshot) const {
+  return Build(id, snapshot, {});
+}
+
+application::SectionMesh NaiveMesher::Build(
+    application::SectionId id, const std::vector<domain::Voxel>& snapshot,
+    const std::vector<domain::LightCell>& lights) const {
   application::SectionMesh mesh;
   const SnapshotIndex index(snapshot);
+  const LightIndex light_index(lights);
   for (const domain::Voxel& voxel : snapshot) {
     if (!VoxelStartsInSection(voxel, id)) {
       continue;
     }
     for (int face = 0; face < domain::kFaceCount; ++face) {
-      EmitVisibleFace(mesh, voxel, static_cast<domain::FaceDir>(face), index);
+      EmitVisibleFace(mesh, voxel, static_cast<domain::FaceDir>(face), index,
+                      light_index);
     }
   }
   return mesh;
