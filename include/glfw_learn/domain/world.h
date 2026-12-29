@@ -79,8 +79,13 @@ class LightSampler {
   LightRgb At(Vec3i cell) const;
 
  private:
+  const Voxel* OccupantAt(Vec3i cell) const;
+  LightRgb Compute(Vec3i cell) const;
+
   std::vector<Voxel> voxels_;
   std::unordered_map<std::uint64_t, std::vector<std::size_t>> buckets_;
+  std::vector<std::size_t> lamps_;
+  mutable std::unordered_map<std::uint64_t, LightRgb> cache_;
 };
 
 LightRgb SampleLight(const std::vector<Voxel>& voxels, Vec3i cell);

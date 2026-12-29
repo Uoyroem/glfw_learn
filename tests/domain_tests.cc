@@ -1190,10 +1190,15 @@ int main() {
       domain::Aabb{domain::Vec3i{32, 32, 32}, domain::Vec3i{48, 48, 48}};
   stale_presentation.Merge({stale_change}, 3);
   stale_presentation.AcceptReady(application::SectionId{0, 0, 0}, 2, {});
-  Expect(stale_presentation.UploadReady(application::kMaxUploadsPerFrame) == 0,
-         "stale ready mesh is not uploaded");
+  Expect(stale_presentation.UploadReady(application::kMaxUploadsPerFrame) == 1,
+         "mesh behind the latest generation still uploads");
   Expect(stale_presentation.Dirty(application::SectionId{0, 0, 0}),
-         "stale mesh leaves the section dirty");
+         "behind mesh leaves the section dirty until the target generation");
+  stale_presentation.AcceptReady(application::SectionId{0, 0, 0}, 3, {});
+  Expect(stale_presentation.UploadReady(application::kMaxUploadsPerFrame) == 1,
+         "target generation mesh uploads after the behind mesh");
+  Expect(!stale_presentation.Dirty(application::SectionId{0, 0, 0}),
+         "section clears dirty after the target generation reaches the GPU");
 
   domain::World removed_world;
   const auto removed_id = removed_world.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});

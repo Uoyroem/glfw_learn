@@ -381,11 +381,9 @@ int CornerCoord(int lo, int hi, bool far_edge) {
   return std::max(lo, hi - 1);
 }
 
-void SampleCorner(const domain::Voxel& voxel, domain::FaceDir face, int u,
-                  int v, const domain::LightSampler& lights,
-                  CornerColor& color) {
-  LitColor(voxel, face, lights.At(FaceLightProbe(voxel, face, u, v)), color.r,
-           color.g, color.b);
+void SampleCorner(const domain::Voxel& voxel, domain::FaceDir face,
+                  domain::LightRgb light, CornerColor& color) {
+  LitColor(voxel, face, light, color.r, color.g, color.b);
 }
 
 void EmitLitRect(application::SectionMesh& mesh, const domain::Voxel& voxel,
@@ -396,11 +394,6 @@ void EmitLitRect(application::SectionMesh& mesh, const domain::Voxel& voxel,
   const int u_hi = CornerCoord(rect.u0, rect.u1, true);
   const int v_lo = CornerCoord(rect.v0, rect.v1, false);
   const int v_hi = CornerCoord(rect.v0, rect.v1, true);
-  SampleCorner(voxel, face, u_lo, v_lo, lights, corners[0]);
-  SampleCorner(voxel, face, u_hi, v_lo, lights, corners[1]);
-  SampleCorner(voxel, face, u_hi, v_hi, lights, corners[2]);
-  SampleCorner(voxel, face, u_lo, v_hi, lights, corners[3]);
-
   const domain::LightRgb light00 =
       lights.At(FaceLightProbe(voxel, face, u_lo, v_lo));
   const domain::LightRgb light10 =
@@ -409,6 +402,10 @@ void EmitLitRect(application::SectionMesh& mesh, const domain::Voxel& voxel,
       lights.At(FaceLightProbe(voxel, face, u_hi, v_hi));
   const domain::LightRgb light01 =
       lights.At(FaceLightProbe(voxel, face, u_lo, v_hi));
+  SampleCorner(voxel, face, light00, corners[0]);
+  SampleCorner(voxel, face, light10, corners[1]);
+  SampleCorner(voxel, face, light11, corners[2]);
+  SampleCorner(voxel, face, light01, corners[3]);
   const bool uniform = SameLight(light00, light10) &&
                        SameLight(light00, light11) &&
                        SameLight(light00, light01);

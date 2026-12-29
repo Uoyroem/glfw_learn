@@ -106,7 +106,7 @@ void PresentationRuntime::AcceptReady(SectionId id, std::uint64_t generation,
   }
   SectionState& state = found->second;
   state.mesh_pending = false;
-  if (generation < state.target_generation) {
+  if (generation <= state.gpu_generation) {
     return;
   }
   if (state.mesh_ready && generation < state.ready_generation) {
@@ -136,7 +136,7 @@ int PresentationRuntime::UploadReady(int limit) {
       break;
     }
     SectionState& state = states_[id];
-    if (!state.mesh_ready || state.ready_generation < state.target_generation) {
+    if (!state.mesh_ready || state.ready_generation <= state.gpu_generation) {
       continue;
     }
     gpu_.Upload(id, state.ready_mesh);
