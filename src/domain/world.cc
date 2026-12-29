@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <unordered_set>
 
+#include "domain/world_impl.h"
+
 namespace glfw_learn::domain {
 namespace {
 
@@ -13,7 +15,8 @@ bool SameFace(FaceProps a, FaceProps b) {
          a.light == b.light;
 }
 
-bool FaceOnParentBoundary(const Voxel& child, const Voxel& parent, FaceDir face) {
+bool FaceOnParentBoundary(const Voxel& child, const Voxel& parent,
+                          FaceDir face) {
   const int extent = child.Extent();
   switch (face) {
     case FaceDir::Front:
@@ -41,7 +44,8 @@ int FloorDiv(int value, int divisor) {
 
 std::uint64_t CellKey(int x, int y, int z) {
   const auto pack = [](int value) {
-    return static_cast<std::uint64_t>(static_cast<std::uint32_t>(value) & 0x1fffffu);
+    return static_cast<std::uint64_t>(static_cast<std::uint32_t>(value) &
+                                      0x1fffffu);
   };
   return pack(x) | (pack(y) << 21) | (pack(z) << 42);
 }
@@ -65,10 +69,15 @@ std::array<Vec3i, 8> OctetOrigins(Vec3i parent_origin, int child_extent) {
 
 }  // namespace
 
-std::optional<VoxelId> World::AddVoxel(Vec3i origin, int level, FaceProps fill) {
+World::World() : impl_(std::make_unique<Impl>()) {}
+
+World::~World() = default;
+
+std::optional<VoxelId> World::AddVoxel(Vec3i origin, int level, FaceProps fill,
+                                       VoxelTypeId type) {
   const int size = SizeCodeFromLevel(level);
   const int extent = VoxelExtent(size);
-  if (extent <= 0 || !IsAligned(origin, extent)) {
+  if (extent <= 0 || !IsAligned(origin, extent) || !IsKnownVoxelType(type)) {
     return std::nullopt;
   }
 
@@ -76,6 +85,7 @@ std::optional<VoxelId> World::AddVoxel(Vec3i origin, int level, FaceProps fill) 
   voxel.id = next_id_;
   voxel.origin = origin;
   voxel.size = size;
+  voxel.type = type;
   for (FaceProps& face : voxel.faces) {
     face = fill;
   }
@@ -86,7 +96,9 @@ std::optional<VoxelId> World::AddVoxel(Vec3i origin, int level, FaceProps fill) 
 
   voxels_.emplace(voxel.id, voxel);
   IndexInsert(voxel.id, voxel.Bounds());
-  changes_.push_back(WorldChange{ChangeKind::Created, voxel.id, voxel.Bounds()});
+  BindBody(voxel.id, type, extent);
+  changes_.push_back(
+      WorldChange{ChangeKind::Created, voxel.id, voxel.Bounds()});
   ++next_id_;
   return voxel.id;
 }
@@ -98,8 +110,8 @@ bool World::RemoveVoxel(VoxelId id) {
   }
 
   IndexErase(id, it->second.Bounds());
-  changes_.push_back(
-      WorldChange{ChangeKind::Removed, id, it->second.Bounds()});
+  UnbindBody(id);
+  changes_.push_back(WorldChange{ChangeKind::Removed, id, it->second.Bounds()});
   voxels_.erase(it);
   return true;
 }
@@ -125,8 +137,52 @@ bool World::SetEditGrid(int level) {
   return true;
 }
 
+bool World::SetMass(VoxelId id, double mass) {
+  if (mass <= 0.0 || IsStatic(id)) {
+    return false;
+  }
+  const Voxel* voxel = Find(id);
+  if (voxel == nullptr) {
+    return false;
+  }
+  const auto entity = impl_->entities.find(id);
+  if (entity == impl_->entities.end()) {
+    return false;
+  }
+  const int extent = voxel->Extent();
+  if (extent <= 0) {
+    return false;
+  }
+  const double density = mass / MassFromDensity(1.0, extent);
+  impl_->registry.get<Density>(entity->second).value = density;
+  impl_->registry.get<Mass>(entity->second).value = mass;
+  return true;
+}
+
+bool World::SetFriction(VoxelId id, double friction) {
+  if (friction < 0.0) {
+    return false;
+  }
+  const auto entity = impl_->entities.find(id);
+  if (entity == impl_->entities.end() ||
+      !impl_->registry.all_of<Friction>(entity->second)) {
+    return false;
+  }
+  impl_->registry.get<Friction>(entity->second).value = friction;
+  return true;
+}
+
 bool World::Push(VoxelId id, Vec3i delta) {
+  std::vector<VoxelId> moved;
+  return PushChain(id, delta, moved);
+}
+
+bool World::PushChain(VoxelId id, Vec3i delta, std::vector<VoxelId>& moved) {
+  moved.clear();
   if (!IsGridStep(delta) || voxels_.find(id) == voxels_.end()) {
+    return false;
+  }
+  if (IsStatic(id)) {
     return false;
   }
 
@@ -154,6 +210,9 @@ bool World::Push(VoxelId id, Vec3i delta) {
       }
       const Voxel& other = voxels_.at(other_id);
       if (Overlaps(dest, other.Bounds())) {
+        if (IsStatic(other_id)) {
+          return false;
+        }
         in_group.insert(other_id);
         queue.push_back(other_id);
       }
@@ -176,12 +235,17 @@ bool World::Push(VoxelId id, Vec3i delta) {
     changes_.push_back(WorldChange{ChangeKind::Moved, moved_id,
                                    Union(old_bounds, voxel.Bounds())});
   }
+  moved = std::move(group);
   return true;
 }
 
 std::optional<std::vector<VoxelId>> World::Split(VoxelId id) {
   const Voxel* found = Find(id);
   if (found == nullptr) {
+    return std::nullopt;
+  }
+
+  if (!IsSplittable(id)) {
     return std::nullopt;
   }
 
@@ -193,12 +257,14 @@ std::optional<std::vector<VoxelId>> World::Split(VoxelId id) {
     return std::nullopt;
   }
 
+  const std::optional<BodyState> parent_body = BodyOf(parent.id);
   std::vector<Voxel> children;
   children.reserve(8);
   for (const Vec3i origin : OctetOrigins(parent.origin, child_extent)) {
     Voxel child;
     child.origin = origin;
     child.size = child_size;
+    child.type = parent.type;
     for (int face = 0; face < kFaceCount; ++face) {
       child.faces[face] = parent.faces[face];
     }
@@ -209,7 +275,32 @@ std::optional<std::vector<VoxelId>> World::Split(VoxelId id) {
   std::vector<VoxelId> ids;
   ids.reserve(children.size());
   for (Voxel& child : children) {
-    ids.push_back(Insert(child));
+    const VoxelId child_id = Insert(child);
+    ids.push_back(child_id);
+    if (!parent_body.has_value()) {
+      continue;
+    }
+    const auto entity = impl_->entities.find(child_id);
+    if (entity == impl_->entities.end()) {
+      continue;
+    }
+    if (impl_->registry.all_of<Density>(entity->second)) {
+      impl_->registry.get<Density>(entity->second).value = parent_body->density;
+    }
+    if (impl_->registry.all_of<Mass>(entity->second)) {
+      impl_->registry.get<Mass>(entity->second).value =
+          MassFromDensity(parent_body->density, child_extent);
+    }
+    if (impl_->registry.all_of<Friction>(entity->second)) {
+      impl_->registry.get<Friction>(entity->second).value =
+          parent_body->friction;
+    }
+    if (impl_->registry.all_of<Velocity>(entity->second)) {
+      Velocity& velocity = impl_->registry.get<Velocity>(entity->second);
+      velocity.x = parent_body->vx;
+      velocity.y = parent_body->vy;
+      velocity.z = parent_body->vz;
+    }
   }
   return ids;
 }
@@ -258,13 +349,35 @@ std::optional<VoxelId> World::Merge(VoxelId id) {
   Voxel parent;
   parent.origin = *parent_origin;
   parent.size = parent_size;
-  const std::array<Vec3i, 8> origins = OctetOrigins(parent.origin, child_extent);
+  parent.type = seed.type;
+  const std::array<Vec3i, 8> origins =
+      OctetOrigins(parent.origin, child_extent);
   std::array<const Voxel*, 8> children{};
+  std::array<BodyState, 8> child_bodies{};
   for (std::size_t i = 0; i < origins.size(); ++i) {
     children[i] = FindExact(origins[i], seed.size);
-    if (children[i] == nullptr) {
+    if (children[i] == nullptr || children[i]->type != seed.type) {
       return std::nullopt;
     }
+    const std::optional<BodyState> body = BodyOf(children[i]->id);
+    if (!body.has_value()) {
+      return std::nullopt;
+    }
+    child_bodies[i] = *body;
+  }
+
+  const BodyState& sample_body = child_bodies.front();
+  double mass_sum = 0.0;
+  for (const BodyState& body : child_bodies) {
+    if (body.is_static != sample_body.is_static ||
+        body.splittable != sample_body.splittable) {
+      return std::nullopt;
+    }
+    if (body.vx != sample_body.vx || body.vy != sample_body.vy ||
+        body.vz != sample_body.vz) {
+      return std::nullopt;
+    }
+    mass_sum += body.mass;
   }
 
   for (int face = 0; face < kFaceCount; ++face) {
@@ -291,7 +404,29 @@ std::optional<VoxelId> World::Merge(VoxelId id) {
   for (const Voxel* child : children) {
     RemoveVoxel(child->id);
   }
-  return Insert(parent);
+  const VoxelId parent_id = Insert(parent);
+  const auto entity = impl_->entities.find(parent_id);
+  if (entity != impl_->entities.end()) {
+    if (impl_->registry.all_of<Mass>(entity->second)) {
+      impl_->registry.get<Mass>(entity->second).value = mass_sum;
+      const int extent = parent.Extent();
+      if (extent > 0 && impl_->registry.all_of<Density>(entity->second)) {
+        impl_->registry.get<Density>(entity->second).value =
+            mass_sum / MassFromDensity(1.0, extent);
+      }
+    }
+    if (impl_->registry.all_of<Friction>(entity->second)) {
+      impl_->registry.get<Friction>(entity->second).value =
+          sample_body.friction;
+    }
+    if (impl_->registry.all_of<Velocity>(entity->second)) {
+      Velocity& velocity = impl_->registry.get<Velocity>(entity->second);
+      velocity.x = sample_body.vx;
+      velocity.y = sample_body.vy;
+      velocity.z = sample_body.vz;
+    }
+  }
+  return parent_id;
 }
 
 int World::Impact(VoxelId id, int force) {
@@ -325,44 +460,6 @@ int World::Impact(VoxelId id, int force) {
     ++applied;
   }
   return applied;
-}
-
-int World::StepGravity() {
-  std::vector<VoxelId> ids;
-  ids.reserve(voxels_.size());
-  for (const auto& [id, _] : voxels_) {
-    ids.push_back(id);
-  }
-  std::sort(ids.begin(), ids.end(), [this](VoxelId a, VoxelId b) {
-    const Voxel& va = voxels_.at(a);
-    const Voxel& vb = voxels_.at(b);
-    if (va.origin.y != vb.origin.y) {
-      return va.origin.y < vb.origin.y;
-    }
-    return a < b;
-  });
-
-  int moved = 0;
-  const Vec3i down{0, -kGridStep, 0};
-  for (const VoxelId id : ids) {
-    const auto it = voxels_.find(id);
-    if (it == voxels_.end()) {
-      continue;
-    }
-    if (it->second.origin.y <= 0) {
-      continue;
-    }
-    domain::Aabb support = it->second.Bounds();
-    support.max.y = support.min.y;
-    support.min.y -= kGridStep;
-    if (OverlapsAny(support, id)) {
-      continue;
-    }
-    if (Push(id, down)) {
-      ++moved;
-    }
-  }
-  return moved;
 }
 
 const Voxel* World::Find(VoxelId id) const {
@@ -455,13 +552,93 @@ const Voxel* World::FindExact(Vec3i origin, int size) const {
   return nullptr;
 }
 
+std::optional<BodyState> World::BodyOf(VoxelId id) const {
+  const Voxel* voxel = Find(id);
+  const auto entity = impl_->entities.find(id);
+  if (voxel == nullptr || entity == impl_->entities.end()) {
+    return std::nullopt;
+  }
+
+  BodyState body;
+  body.type = voxel->type;
+  body.is_static = impl_->registry.all_of<Static>(entity->second);
+  body.splittable = impl_->registry.all_of<Splittable>(entity->second);
+  if (const Density* density =
+          impl_->registry.try_get<Density>(entity->second)) {
+    body.density = density->value;
+  }
+  if (const Mass* mass = impl_->registry.try_get<Mass>(entity->second)) {
+    body.mass = mass->value;
+  }
+  if (const Friction* friction =
+          impl_->registry.try_get<Friction>(entity->second)) {
+    body.friction = friction->value;
+  }
+  if (const Velocity* velocity =
+          impl_->registry.try_get<Velocity>(entity->second)) {
+    body.vx = velocity->x;
+    body.vy = velocity->y;
+    body.vz = velocity->z;
+  }
+  return body;
+}
+
 VoxelId World::Insert(Voxel voxel) {
   voxel.id = next_id_;
+  if (!IsKnownVoxelType(voxel.type)) {
+    voxel.type = VoxelTypeId::Plain;
+  }
   voxels_.emplace(voxel.id, voxel);
   IndexInsert(voxel.id, voxel.Bounds());
-  changes_.push_back(WorldChange{ChangeKind::Created, voxel.id, voxel.Bounds()});
+  BindBody(voxel.id, voxel.type, voxel.Extent());
+  changes_.push_back(
+      WorldChange{ChangeKind::Created, voxel.id, voxel.Bounds()});
   ++next_id_;
   return voxel.id;
+}
+
+void World::BindBody(VoxelId id, VoxelTypeId type, int extent) {
+  const entt::entity entity = impl_->registry.create();
+  impl_->entities[id] = entity;
+  impl_->registry.emplace<VoxelBody>(entity, VoxelBody{id});
+
+  if (type == VoxelTypeId::Ground) {
+    impl_->registry.emplace<Static>(entity);
+    impl_->registry.emplace<Friction>(entity, Friction{kGroundFriction});
+    return;
+  }
+
+  const double density =
+      type == VoxelTypeId::Crate ? kCrateDensity : kPlainDensity;
+  const double friction =
+      type == VoxelTypeId::Crate ? kCrateFriction : kPlainFriction;
+  impl_->registry.emplace<Splittable>(entity);
+  impl_->registry.emplace<Density>(entity, Density{density});
+  impl_->registry.emplace<Mass>(entity, Mass{MassFromDensity(density, extent)});
+  impl_->registry.emplace<Velocity>(entity);
+  impl_->registry.emplace<Friction>(entity, Friction{friction});
+  impl_->registry.emplace<StepRemainder>(entity);
+}
+
+void World::UnbindBody(VoxelId id) {
+  const auto entity = impl_->entities.find(id);
+  if (entity == impl_->entities.end()) {
+    return;
+  }
+  impl_->registry.destroy(entity->second);
+  impl_->entities.erase(entity);
+}
+
+bool World::IsStatic(VoxelId id) const {
+  const auto entity = impl_->entities.find(id);
+  return entity != impl_->entities.end() &&
+         impl_->registry.all_of<Static>(entity->second);
+}
+
+bool World::IsSplittable(VoxelId id) const {
+  const auto entity = impl_->entities.find(id);
+  return entity != impl_->entities.end() &&
+         impl_->registry.all_of<Splittable>(entity->second);
 }
 
 void World::IndexInsert(VoxelId id, const Aabb& box) {
@@ -504,7 +681,8 @@ void World::IndexErase(VoxelId id, const Aabb& box) {
   }
 }
 
-void World::CollectOverlapping(const Aabb& box, std::vector<VoxelId>& ids) const {
+void World::CollectOverlapping(const Aabb& box,
+                               std::vector<VoxelId>& ids) const {
   ids.clear();
   if (box.min.x >= box.max.x || box.min.y >= box.max.y ||
       box.min.z >= box.max.z) {

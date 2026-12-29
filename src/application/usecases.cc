@@ -10,7 +10,8 @@ void CreateDemoWorld::Execute() {
       fill.r = static_cast<std::uint8_t>((i * 17 + j * 9) % 40);
       fill.g = static_cast<std::uint8_t>(170 + (i * 13 + j * 7) % 80);
       fill.b = static_cast<std::uint8_t>((i * 5 + j * 11) % 30);
-      world.AddVoxel(domain::Vec3i{i * 2048, 0, j * 2048}, 1, fill);
+      world.AddVoxel(domain::Vec3i{i * 2048, 0, j * 2048}, 1, fill,
+                     domain::VoxelTypeId::Ground);
     }
   }
 
@@ -18,21 +19,26 @@ void CreateDemoWorld::Execute() {
   big.r = 40;
   big.g = 120;
   big.b = 220;
-  world.AddVoxel(domain::Vec3i{20480, 0, 0}, 1, big);
+  world.AddVoxel(domain::Vec3i{20480, 0, 0}, 1, big,
+                 domain::VoxelTypeId::Plain);
 
   domain::FaceProps cap;
   cap.r = 220;
   cap.g = 180;
   cap.b = 40;
-  world.AddVoxel(domain::Vec3i{20480, 2048, 0}, 1, cap);
+  world.AddVoxel(domain::Vec3i{20480, 2048, 0}, 1, cap,
+                 domain::VoxelTypeId::Plain);
 
   domain::FaceProps crate;
   crate.r = 210;
   crate.g = 90;
   crate.b = 40;
-  world.AddVoxel(domain::Vec3i{8192, 2048, 8192}, 1, crate);
-  world.AddVoxel(domain::Vec3i{12288, 2048, 10240}, 1, crate);
-  world.AddVoxel(domain::Vec3i{12288, 4096, 10240}, 1, crate);
+  world.AddVoxel(domain::Vec3i{8192, 2048, 8192}, 1, crate,
+                 domain::VoxelTypeId::Crate);
+  world.AddVoxel(domain::Vec3i{12288, 2048, 10240}, 1, crate,
+                 domain::VoxelTypeId::Crate);
+  world.AddVoxel(domain::Vec3i{12288, 4096, 10240}, 1, crate,
+                 domain::VoxelTypeId::Crate);
 }
 
 bool PaintVoxelFace::Execute(domain::VoxelId id, domain::FaceDir face,
@@ -57,7 +63,9 @@ int ImpactVoxel::Execute(domain::VoxelId id, int force) {
   return store_.GetWorld().Impact(id, force);
 }
 
-int StepVoxelPhysics::Execute() { return store_.GetWorld().StepGravity(); }
+int StepVoxelPhysics::Execute(double dt, domain::PushIntent push) {
+  return store_.GetWorld().StepPhysics(dt, push);
+}
 
 void SyncPresentation::Execute() {
   const std::vector<domain::WorldChange> changes = store_.DrainChanges();
