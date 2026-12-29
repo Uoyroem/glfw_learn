@@ -1,0 +1,165 @@
+#include "glfw_learn/application/presentation_runtime.h"
+
+#include <algorithm>
+
+namespace glfw_learn::application {
+namespace {
+
+bool IsStructural(domain::ChangeKind kind) {
+  return kind == domain::ChangeKind::Created ||
+         kind == domain::ChangeKind::Removed ||
+         kind == domain::ChangeKind::FaceChanged;
+}
+
+}  // namespace
+
+PresentationRuntime::PresentationRuntime(ISectionIndex& sections,
+                                         IMesher& mesher, IGpuCache& gpu)
+    : sections_(sections), mesher_(mesher), gpu_(gpu) {}
+
+void PresentationRuntime::MarkDirty(SectionId id, std::uint64_t generation,
+                                    bool structural) {
+  SectionState& state = states_[id];
+  state.target_generation = std::max(state.target_generation, generation);
+  state.structural = state.structural || structural;
+  dirty_.insert(id);
+}
+
+void PresentationRuntime::Merge(const std::vector<domain::WorldChange>& journal,
+                                std::uint64_t generation) {
+  if (journal.empty()) {
+    last_merged_generation_ = std::max(last_merged_generation_, generation);
+    return;
+  }
+
+  std::unordered_set<SectionId, SectionIdHash> structural;
+  for (const domain::WorldChange& change : journal) {
+    if (!IsStructural(change.kind)) {
+      continue;
+    }
+    const std::vector<SectionId> ids =
+        sections_.DirtySections(std::vector<domain::WorldChange>{change});
+    structural.insert(ids.begin(), ids.end());
+  }
+
+  const std::vector<SectionId> dirty = sections_.DirtySections(journal);
+  for (const SectionId id : dirty) {
+    MarkDirty(id, generation, structural.count(id) != 0);
+  }
+  last_merged_generation_ = std::max(last_merged_generation_, generation);
+}
+
+void PresentationRuntime::Bootstrap(const WorldSnapshot& snapshot) {
+  Merge(snapshot.changes, snapshot.generation);
+  const std::vector<SectionId> dirty = OrderedDirty();
+  for (const SectionId id : dirty) {
+    const std::vector<domain::Voxel> section_voxels =
+        VoxelsOverlapping(snapshot.voxels, sections_.SnapshotBounds(id));
+    gpu_.Upload(id, mesher_.Build(id, section_voxels));
+    SectionState& state = states_[id];
+    state.gpu_generation = snapshot.generation;
+    state.mesh_pending = false;
+    state.mesh_ready = false;
+    state.structural = false;
+    dirty_.erase(id);
+  }
+}
+
+std::vector<SectionId> PresentationRuntime::OrderedDirty() const {
+  std::vector<SectionId> ids(dirty_.begin(), dirty_.end());
+  std::sort(ids.begin(), ids.end(), [this](SectionId a, SectionId b) {
+    const bool a_structural = states_.at(a).structural;
+    const bool b_structural = states_.at(b).structural;
+    if (a_structural != b_structural) {
+      return a_structural;
+    }
+    return a < b;
+  });
+  return ids;
+}
+
+void PresentationRuntime::Dispatch(
+    MeshRuntime& mesh, const std::shared_ptr<const WorldSnapshot>& snapshot) {
+  if (!snapshot) {
+    return;
+  }
+  for (const SectionId id : OrderedDirty()) {
+    SectionState& state = states_[id];
+    if (state.mesh_ready && state.ready_generation >= state.target_generation) {
+      continue;
+    }
+    if (state.mesh_pending || mesh.Busy(id)) {
+      state.mesh_pending = true;
+      continue;
+    }
+    state.mesh_pending = true;
+    mesh.Submit(snapshot, id, snapshot->generation);
+  }
+}
+
+void PresentationRuntime::AcceptReady(SectionId id, std::uint64_t generation,
+                                      SectionMesh mesh) {
+  auto found = states_.find(id);
+  if (found == states_.end()) {
+    return;
+  }
+  SectionState& state = found->second;
+  state.mesh_pending = false;
+  if (generation < state.target_generation) {
+    return;
+  }
+  if (state.mesh_ready && generation < state.ready_generation) {
+    return;
+  }
+  state.mesh_ready = true;
+  state.ready_generation = generation;
+  state.ready_mesh = std::move(mesh);
+}
+
+void PresentationRuntime::Collect(MeshRuntime& mesh) {
+  const std::vector<MeshResult> ready = mesh.DrainReady();
+  for (MeshResult result : ready) {
+    AcceptReady(result.id, result.generation, std::move(result.mesh));
+  }
+  for (auto& [id, state] : states_) {
+    if (state.mesh_pending && !mesh.Busy(id) && !state.mesh_ready) {
+      state.mesh_pending = false;
+    }
+  }
+}
+
+int PresentationRuntime::UploadReady(int limit) {
+  int uploaded = 0;
+  for (const SectionId id : OrderedDirty()) {
+    if (limit >= 0 && uploaded >= limit) {
+      break;
+    }
+    SectionState& state = states_[id];
+    if (!state.mesh_ready || state.ready_generation < state.target_generation) {
+      continue;
+    }
+    gpu_.Upload(id, state.ready_mesh);
+    state.gpu_generation = state.ready_generation;
+    state.mesh_ready = false;
+    state.ready_mesh = {};
+    if (state.gpu_generation >= state.target_generation) {
+      state.structural = false;
+      dirty_.erase(id);
+    }
+    ++uploaded;
+  }
+  return uploaded;
+}
+
+bool PresentationRuntime::Dirty(SectionId id) const {
+  return dirty_.count(id) != 0;
+}
+
+std::size_t PresentationRuntime::DirtyCount() const { return dirty_.size(); }
+
+std::uint64_t PresentationRuntime::TargetGeneration(SectionId id) const {
+  const auto found = states_.find(id);
+  return found == states_.end() ? 0 : found->second.target_generation;
+}
+
+}  // namespace glfw_learn::application

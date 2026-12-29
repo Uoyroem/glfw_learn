@@ -13,8 +13,12 @@ PhysicsRuntime::~PhysicsRuntime() { Stop(); }
 
 void PhysicsRuntime::PublishLocked() {
   ++generation_;
-  published_ = std::make_shared<WorldSnapshot>(
+  auto snapshot = std::make_shared<WorldSnapshot>(
       CaptureWorldSnapshot(store_.GetWorld(), generation_));
+  presentation_journal_.insert(presentation_journal_.end(),
+                               snapshot->changes.begin(),
+                               snapshot->changes.end());
+  published_ = std::move(snapshot);
 }
 
 void PhysicsRuntime::ApplyCommands(std::queue<WorldCommand>& commands) {
@@ -190,6 +194,13 @@ void PhysicsRuntime::RunTick(double frame_dt, bool can_draw) {
 std::shared_ptr<const WorldSnapshot> PhysicsRuntime::LatestSnapshot() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return published_;
+}
+
+std::vector<domain::WorldChange> PhysicsRuntime::DrainPresentationJournal() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<domain::WorldChange> journal = std::move(presentation_journal_);
+  presentation_journal_.clear();
+  return journal;
 }
 
 std::uint64_t PhysicsRuntime::StepsRun() const {

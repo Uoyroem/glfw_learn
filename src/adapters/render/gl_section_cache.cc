@@ -45,7 +45,8 @@ unsigned int LinkProgram(unsigned int vert, unsigned int frag) {
 
 }  // namespace
 
-GlSectionCache::GlSectionCache(GLFWwindow* window, const ResourceLoader& resources)
+GlSectionCache::GlSectionCache(GLFWwindow* window,
+                               const ResourceLoader& resources)
     : window_(window) {
   const unsigned int vert =
       CompileShader(GL_VERTEX_SHADER, resources.LoadText("shaders/voxel.vert"));
@@ -87,6 +88,10 @@ GlSectionCache::~GlSectionCache() {
 void GlSectionCache::Upload(application::SectionId id,
                             const application::SectionMesh& mesh) {
   GpuSection& section = sections_[id];
+  if (mesh.vertices.empty() || mesh.indices.empty()) {
+    section.index_count = 0;
+    return;
+  }
   if (section.vao == 0) {
     glGenVertexArrays(1, &section.vao);
     glGenBuffers(1, &section.vbo);
@@ -98,18 +103,25 @@ void GlSectionCache::Upload(application::SectionId id,
   glBufferData(GL_ARRAY_BUFFER,
                static_cast<GLsizeiptr>(mesh.vertices.size() *
                                        sizeof(application::MeshVertex)),
-               mesh.vertices.data(), GL_STATIC_DRAW);
+               mesh.vertices.empty() ? nullptr : mesh.vertices.data(),
+               GL_STATIC_DRAW);
   glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, section.ebo);
-  glBufferData(GL_ELEMENT_ARRAY_BUFFER,
-               static_cast<GLsizeiptr>(mesh.indices.size() * sizeof(std::uint32_t)),
-               mesh.indices.data(), GL_STATIC_DRAW);
+  glBufferData(
+      GL_ELEMENT_ARRAY_BUFFER,
+      static_cast<GLsizeiptr>(mesh.indices.size() * sizeof(std::uint32_t)),
+      mesh.indices.empty() ? nullptr : mesh.indices.data(), GL_STATIC_DRAW);
 
-  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(application::MeshVertex),
-                        reinterpret_cast<void*>(0));
-  glEnableVertexAttribArray(0);
-  glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(application::MeshVertex),
-                        reinterpret_cast<void*>(3 * sizeof(float)));
-  glEnableVertexAttribArray(1);
+  if (!section.attribs_ready) {
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE,
+                          sizeof(application::MeshVertex),
+                          reinterpret_cast<void*>(0));
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE,
+                          sizeof(application::MeshVertex),
+                          reinterpret_cast<void*>(3 * sizeof(float)));
+    glEnableVertexAttribArray(1);
+    section.attribs_ready = true;
+  }
   glBindVertexArray(0);
 
   section.index_count = static_cast<int>(mesh.indices.size());
@@ -194,9 +206,7 @@ void GlSectionCache::DrawOverlay(
   glEnable(GL_DEPTH_TEST);
 }
 
-void GlSectionCache::EndFrame() {
-  glfwSwapBuffers(window_);
-}
+void GlSectionCache::EndFrame() { glfwSwapBuffers(window_); }
 
 void GlSectionCache::Destroy(GpuSection& section) {
   if (section.ebo != 0) {

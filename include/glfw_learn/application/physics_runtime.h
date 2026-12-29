@@ -54,6 +54,7 @@ class PhysicsRuntime {
   void RunTick(double frame_dt, bool can_draw);
 
   std::shared_ptr<const WorldSnapshot> LatestSnapshot() const;
+  std::vector<domain::WorldChange> DrainPresentationJournal();
   std::uint64_t StepsRun() const;
 
  private:
@@ -69,6 +70,7 @@ class PhysicsRuntime {
   domain::PushIntent hold_intent_{};
   std::queue<domain::PushIntent> pending_sharps_;
   std::shared_ptr<const WorldSnapshot> published_;
+  std::vector<domain::WorldChange> presentation_journal_;
   std::uint64_t generation_ = 0;
   std::uint64_t steps_run_ = 0;
 

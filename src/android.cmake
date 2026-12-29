@@ -43,6 +43,8 @@ add_library(glfw_learn SHARED
   application/push_machine.cc
   application/world_snapshot.cc
   application/physics_runtime.cc
+  application/mesh_runtime.cc
+  application/presentation_runtime.cc
   adapters/sections/section_index.cc
   adapters/mesh/naive_mesher.cc
   adapters/platform/resource_loader.cc

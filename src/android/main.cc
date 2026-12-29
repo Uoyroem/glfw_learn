@@ -1,6 +1,3 @@
-#include "android/android_host.h"
-#include "android/android_surface.h"
-
 #include <android/asset_manager.h>
 #include <android/log.h>
 
@@ -11,6 +8,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "android/android_host.h"
+#include "android/android_surface.h"
 #include "glfw_learn/adapters/memory/memory_world_store.h"
 #include "glfw_learn/adapters/mesh/naive_mesher.h"
 #include "glfw_learn/adapters/platform/resource_loader.h"
@@ -43,8 +42,7 @@ fs::path ExtractResources(android_app* app) {
   if (app->activity->internalDataPath == nullptr) {
     throw std::runtime_error("Android internal data path is unavailable");
   }
-  const fs::path root =
-      fs::path(app->activity->internalDataPath) / "resources";
+  const fs::path root = fs::path(app->activity->internalDataPath) / "resources";
   AAssetManager* manager = app->activity->assetManager;
   const char* assets[] = {
       "shaders/voxel.vert.spv",
@@ -90,10 +88,7 @@ extern "C" void android_main(android_app* app) {
 
         std::unique_ptr<glfw_learn::adapters::AndroidVulkanSurface> surface;
         std::unique_ptr<glfw_learn::adapters::VulkanSectionCache> gpu;
-        host.SetOnWindowClosed([&] {
-          gpu.reset();
-          surface.reset();
-        });
+        host.SetOnWindowClosed([] {});
         host.Rearm();
         surface = std::make_unique<glfw_learn::adapters::AndroidVulkanSurface>(
             app->window);
@@ -108,7 +103,8 @@ extern "C" void android_main(android_app* app) {
         gpu.reset();
         surface.reset();
       } catch (const std::exception& error) {
-        __android_log_print(ANDROID_LOG_ERROR, "glfw_learn", "%s", error.what());
+        __android_log_print(ANDROID_LOG_ERROR, "glfw_learn", "%s",
+                            error.what());
         host.Rearm();
         while (app->destroyRequested == 0 && app->window == nullptr) {
           host.PollEvents();

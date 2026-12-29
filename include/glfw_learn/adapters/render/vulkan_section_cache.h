@@ -13,7 +13,8 @@ namespace glfw_learn::adapters {
 class VulkanSectionCache final : public application::IGpuCache,
                                  public application::IRenderer {
  public:
-  VulkanSectionCache(const IVulkanSurface& surface, const ResourceLoader& resources);
+  VulkanSectionCache(const IVulkanSurface& surface,
+                     const ResourceLoader& resources);
   ~VulkanSectionCache() override;
 
   VulkanSectionCache(const VulkanSectionCache&) = delete;
@@ -30,6 +31,7 @@ class VulkanSectionCache final : public application::IGpuCache,
   struct Buffer {
     VkBuffer handle = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkDeviceSize capacity = 0;
   };
 
   struct GpuSection {
@@ -62,6 +64,10 @@ class VulkanSectionCache final : public application::IGpuCache,
   void CreateSync();
   void DestroySwapchain();
   void DestroyBuffer(Buffer& buffer);
+  void RetireBuffer(Buffer& buffer);
+  void FlushRetiredBuffers();
+  void WriteBuffer(Buffer& buffer, VkDeviceSize size, VkBufferUsageFlags usage,
+                   const void* data);
   Buffer CreateBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
                       const void* data);
   std::uint32_t FindMemoryType(std::uint32_t type_bits,
@@ -110,7 +116,9 @@ class VulkanSectionCache final : public application::IGpuCache,
   bool swapchain_dirty_ = false;
   bool frame_open_ = false;
   bool suboptimal_ignored_ = false;
-  std::unordered_map<application::SectionId, GpuSection, SectionIdHash> sections_;
+  std::unordered_map<application::SectionId, GpuSection, SectionIdHash>
+      sections_;
+  std::vector<Buffer> pending_destroy_after_fence_;
 };
 
 }  // namespace glfw_learn::adapters

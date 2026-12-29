@@ -31,6 +31,7 @@ class GlSectionCache final : public application::IGpuCache,
     unsigned int vbo = 0;
     unsigned int ebo = 0;
     int index_count = 0;
+    bool attribs_ready = false;
   };
 
   struct SectionIdHash {
@@ -48,7 +49,8 @@ class GlSectionCache final : public application::IGpuCache,
   unsigned int hud_program_ = 0;
   unsigned int hud_vao_ = 0;
   unsigned int hud_vbo_ = 0;
-  std::unordered_map<application::SectionId, GpuSection, SectionIdHash> sections_;
+  std::unordered_map<application::SectionId, GpuSection, SectionIdHash>
+      sections_;
 };
 
 }  // namespace glfw_learn::adapters

@@ -69,17 +69,4 @@ class StepVoxelPhysics {
   IWorldStore& store_;
 };
 
-class SyncPresentation {
- public:
-  SyncPresentation(ISectionIndex& sections, IMesher& mesher, IGpuCache& gpu)
-      : sections_(sections), mesher_(mesher), gpu_(gpu) {}
-
-  void Execute(const WorldSnapshot& snapshot);
-
- private:
-  ISectionIndex& sections_;
-  IMesher& mesher_;
-  IGpuCache& gpu_;
-};
-
 }  // namespace glfw_learn::application

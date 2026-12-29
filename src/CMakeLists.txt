@@ -19,7 +19,9 @@ add_library(glfw_learn_application
   application/fixed_step.cc
   application/push_machine.cc
   application/world_snapshot.cc
-  application/physics_runtime.cc)
+  application/physics_runtime.cc
+  application/mesh_runtime.cc
+  application/presentation_runtime.cc)
 target_link_libraries(glfw_learn_application PUBLIC glfw_learn_domain
                                                    Threads::Threads)
 
