@@ -2,10 +2,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
+#include "glfw_learn/application/physics_runtime.h"
+#include "glfw_learn/application/push_machine.h"
 #include "glfw_learn/application/usecases.h"
+#include "glfw_learn/application/world_snapshot.h"
 #include "glfw_learn/domain/world.h"
 #include "glfw_learn/sandbox/camera.h"
 #include "glfw_learn/sandbox/push_direction.h"
@@ -52,8 +57,8 @@ bool RayHitsAabb(float ox, float oy, float oz, float dx, float dy, float dz,
   return true;
 }
 
-std::optional<domain::VoxelId> PickVoxel(const domain::World& world,
-                                         const Camera& camera) {
+std::optional<domain::VoxelId> PickVoxel(
+    const std::vector<domain::Voxel>& voxels, const Camera& camera) {
   float px = 0;
   float py = 0;
   float pz = 0;
@@ -65,7 +70,7 @@ std::optional<domain::VoxelId> PickVoxel(const domain::World& world,
 
   std::optional<domain::VoxelId> best;
   float best_hit = kPickDistance;
-  for (const domain::Voxel& voxel : world.All()) {
+  for (const domain::Voxel& voxel : voxels) {
     float hit = 0.0f;
     if (RayHitsAabb(px, py, pz, fx, fy, fz, voxel.Bounds(), kPickDistance,
                     hit) &&
@@ -84,12 +89,9 @@ void RunSession(application::IWorldStore& store,
                 application::IMesher& mesher, application::IGpuCache& gpu,
                 application::IRenderer& renderer, ISessionHost& host) {
   application::CreateDemoWorld(store).Execute();
-  application::SyncPresentation sync(store, sections, mesher, gpu);
-  application::PaintVoxelFace paint(store);
-  application::ImpactVoxel impact(store);
-  application::StepVoxelPhysics physics(store);
-  application::SplitVoxel split(store);
-  application::MergeVoxel merge(store);
+  application::PhysicsRuntime runtime(store);
+  application::SyncPresentation sync(sections, mesher, gpu);
+  application::PushMachine push_machine;
   ui::Menu menu;
 
   const int initial_height = host.Height() > 0 ? host.Height() : 1;
@@ -100,156 +102,169 @@ void RunSession(application::IWorldStore& store,
   float last_time = host.TimeSeconds();
   bool painted = false;
   int last_impact_force = 0;
-  float push_hold = 0.0f;
-  domain::VoxelId last_push_id = 0;
-  domain::PushIntent last_push_intent{};
+  std::uint64_t synced_generation = 0;
 
-  while (!host.ShouldClose()) {
-    if (!host.CanDraw()) {
-      host.PollEvents();
-      last_time = host.TimeSeconds();
-      if (host.ShouldClose()) {
-        break;
-      }
-      continue;
+  auto latest_snapshot = [&]() { return runtime.LatestSnapshot(); };
+  auto sync_snapshot = [&](const application::WorldSnapshot& snapshot) {
+    if (snapshot.generation == synced_generation) {
+      return;
     }
+    sync.Execute(snapshot);
+    synced_generation = snapshot.generation;
+  };
 
-    const int width = host.Width();
-    const int height = host.Height();
-    if (width <= 0 || height <= 0) {
-      host.PollEvents();
-      last_time = host.TimeSeconds();
-      continue;
-    }
-
-    const float now = host.TimeSeconds();
-    float delta_time = now - last_time;
-    if (delta_time < 0.0f) {
-      delta_time = 0.0f;
-    } else if (delta_time > 0.1f) {
-      delta_time = 0.1f;
-    }
-    last_time = now;
-    menu.Resize(static_cast<float>(width), static_cast<float>(height));
-    const UiInput ui = host.SampleUi();
-    if (ui.toggle) {
-      menu.Toggle();
-    }
-    const ui::MenuAction action = menu.Pointer(ui.x, ui.y, ui.pressed);
-    host.SetMenuOpen(menu.Open());
-
-    FrameInput input = host.SampleInput();
-    if (menu.Open() || menu.BlocksPointer(ui.x, ui.y)) {
-      input.move_x = 0;
-      input.move_y = 0;
-      input.move_z = 0;
-      input.look_dx = 0;
-      input.look_dy = 0;
-      input.paint = false;
-      input.push_x = 0;
-      input.push_y = 0;
-      input.push_z = 0;
-      input.push_forward = 0;
-      input.push_strafe = 0;
-      input.impact_force = 0;
-    }
-
-    camera.SetAspect(static_cast<float>(width) / static_cast<float>(height));
-    camera.Update(delta_time, input.move_x, input.move_y, input.move_z,
-                  input.look_dx, input.look_dy);
-
-    if (!painted && input.paint) {
-      domain::FaceProps props;
-      props.r = 220;
-      props.g = 40;
-      props.b = 40;
-      paint.Execute(1, domain::FaceDir::Top, props);
-      painted = true;
-    }
-
-    const std::optional<domain::VoxelId> looked =
-        PickVoxel(store.GetWorld(), camera);
-    if (looked.has_value() && action == ui::MenuAction::Split) {
-      split.Execute(*looked);
-    } else if (looked.has_value() && action == ui::MenuAction::Merge) {
-      merge.Execute(*looked);
-    }
-    if (looked.has_value() && input.impact_force > 0 &&
-        input.impact_force != last_impact_force) {
-      impact.Execute(*looked, input.impact_force);
-    }
-    last_impact_force = input.impact_force;
-    domain::PushIntent intent;
-    const bool pushing =
-        looked.has_value() &&
-        (input.push_x != 0 || input.push_y != 0 || input.push_z != 0 ||
-         input.push_forward != 0 || input.push_strafe != 0);
-    auto fill_intent = [&](domain::VoxelId id, bool sharp) {
-      intent = {};
-      intent.active = true;
-      intent.sharp = sharp;
-      intent.id = id;
-      float fx = 0;
-      float fy = 0;
-      float fz = 0;
-      float rx = 0;
-      float ry = 0;
-      float rz = 0;
-      camera.Forward(fx, fy, fz);
-      camera.Right(rx, ry, rz);
-      float look_x = 0;
-      float look_z = 0;
-      float right_x = 0;
-      float right_z = 0;
-      HorizontalLookDir(fx, fz, look_x, look_z);
-      HorizontalLookDir(rx, rz, right_x, right_z);
-      const float forward =
-          static_cast<float>(-input.push_z + input.push_forward);
-      const float strafe = static_cast<float>(input.push_x + input.push_strafe);
-      intent.dir_x = look_x * forward + right_x * strafe;
-      intent.dir_z = look_z * forward + right_z * strafe;
-      intent.dir_y = static_cast<double>(input.push_y);
-    };
-    if (pushing) {
-      fill_intent(*looked, false);
-      push_hold += delta_time;
-      last_push_id = *looked;
-      last_push_intent = intent;
-      if (push_hold < domain::kSharpPushSeconds) {
-        intent.active = false;
-      }
-    } else if (push_hold > 0.0f && push_hold < domain::kSharpPushSeconds &&
-               last_push_id != 0) {
-      intent = last_push_intent;
-      intent.active = true;
-      intent.sharp = true;
-      push_hold = 0.0f;
-    } else {
-      push_hold = 0.0f;
-    }
-    physics.Execute(delta_time, intent);
-
-    sync.Execute();
-
-    const bool aiming = PickVoxel(store.GetWorld(), camera).has_value();
-    host.SetAiming(aiming);
-
-    if (!renderer.BeginFrame()) {
-      host.PollEvents();
-      last_time = host.TimeSeconds();
-      continue;
-    }
-    renderer.Draw(camera.ViewProjection());
-    std::vector<application::HudRect> overlay;
-    if (host.ShowTouchHud()) {
-      overlay = host.TouchHud();
-    }
-    const std::vector<application::HudRect> menu_rects = menu.Draw();
-    overlay.insert(overlay.end(), menu_rects.begin(), menu_rects.end());
-    renderer.DrawOverlay(overlay);
-    renderer.EndFrame();
-    host.PollEvents();
+  if (const auto first = latest_snapshot()) {
+    sync_snapshot(*first);
   }
+  runtime.Start();
+
+  try {
+    while (!host.ShouldClose()) {
+      if (!host.CanDraw()) {
+        runtime.SetHoldIntent({});
+        runtime.Wake(0.0, false);
+        host.PollEvents();
+        last_time = host.TimeSeconds();
+        if (host.ShouldClose()) {
+          break;
+        }
+        continue;
+      }
+
+      const int width = host.Width();
+      const int height = host.Height();
+      if (width <= 0 || height <= 0) {
+        runtime.SetHoldIntent({});
+        runtime.Wake(0.0, false);
+        host.PollEvents();
+        last_time = host.TimeSeconds();
+        continue;
+      }
+
+      const float now = host.TimeSeconds();
+      float delta_time = now - last_time;
+      if (delta_time < 0.0f) {
+        delta_time = 0.0f;
+      } else if (delta_time > 0.1f) {
+        delta_time = 0.1f;
+      }
+      last_time = now;
+      menu.Resize(static_cast<float>(width), static_cast<float>(height));
+      const UiInput ui = host.SampleUi();
+      if (ui.toggle) {
+        menu.Toggle();
+      }
+      const ui::MenuAction action = menu.Pointer(ui.x, ui.y, ui.pressed);
+      host.SetMenuOpen(menu.Open());
+
+      FrameInput input = host.SampleInput();
+      if (menu.Open() || menu.BlocksPointer(ui.x, ui.y)) {
+        input.move_x = 0;
+        input.move_y = 0;
+        input.move_z = 0;
+        input.look_dx = 0;
+        input.look_dy = 0;
+        input.paint = false;
+        input.push_x = 0;
+        input.push_y = 0;
+        input.push_z = 0;
+        input.push_forward = 0;
+        input.push_strafe = 0;
+        input.impact_force = 0;
+      }
+
+      camera.SetAspect(static_cast<float>(width) / static_cast<float>(height));
+      camera.Update(delta_time, input.move_x, input.move_y, input.move_z,
+                    input.look_dx, input.look_dy);
+
+      const auto snapshot = latest_snapshot();
+      const std::optional<domain::VoxelId> looked =
+          snapshot ? PickVoxel(snapshot->voxels, camera) : std::nullopt;
+
+      if (!painted && input.paint) {
+        domain::FaceProps props;
+        props.r = 220;
+        props.g = 40;
+        props.b = 40;
+        runtime.QueuePaint(1, domain::FaceDir::Top, props);
+        painted = true;
+      }
+
+      if (looked.has_value() && action == ui::MenuAction::Split) {
+        runtime.QueueSplit(*looked);
+      } else if (looked.has_value() && action == ui::MenuAction::Merge) {
+        runtime.QueueMerge(*looked);
+      }
+      if (looked.has_value() && input.impact_force > 0 &&
+          input.impact_force != last_impact_force) {
+        runtime.QueueImpact(*looked, input.impact_force);
+      }
+      last_impact_force = input.impact_force;
+
+      domain::PushIntent held;
+      const bool pushing =
+          looked.has_value() &&
+          (input.push_x != 0 || input.push_y != 0 || input.push_z != 0 ||
+           input.push_forward != 0 || input.push_strafe != 0);
+      if (looked.has_value()) {
+        held.id = *looked;
+        float fx = 0;
+        float fy = 0;
+        float fz = 0;
+        float rx = 0;
+        float ry = 0;
+        float rz = 0;
+        camera.Forward(fx, fy, fz);
+        camera.Right(rx, ry, rz);
+        float look_x = 0;
+        float look_z = 0;
+        float right_x = 0;
+        float right_z = 0;
+        HorizontalLookDir(fx, fz, look_x, look_z);
+        HorizontalLookDir(rx, rz, right_x, right_z);
+        const float forward =
+            static_cast<float>(-input.push_z + input.push_forward);
+        const float strafe =
+            static_cast<float>(input.push_x + input.push_strafe);
+        held.dir_x = look_x * forward + right_x * strafe;
+        held.dir_z = look_z * forward + right_z * strafe;
+        held.dir_y = static_cast<double>(input.push_y);
+      }
+      const domain::PushIntent calm =
+          push_machine.Advance(pushing, held, delta_time);
+      domain::PushIntent sharp;
+      if (push_machine.TakeSharp(sharp)) {
+        runtime.QueueSharp(sharp);
+      }
+      runtime.SetHoldIntent(calm);
+      runtime.Wake(static_cast<double>(delta_time), true);
+
+      if (const auto drawn = latest_snapshot()) {
+        sync_snapshot(*drawn);
+        host.SetAiming(PickVoxel(drawn->voxels, camera).has_value());
+      }
+
+      if (!renderer.BeginFrame()) {
+        host.PollEvents();
+        last_time = host.TimeSeconds();
+        continue;
+      }
+      renderer.Draw(camera.ViewProjection());
+      std::vector<application::HudRect> overlay;
+      if (host.ShowTouchHud()) {
+        overlay = host.TouchHud();
+      }
+      const std::vector<application::HudRect> menu_rects = menu.Draw();
+      overlay.insert(overlay.end(), menu_rects.begin(), menu_rects.end());
+      renderer.DrawOverlay(overlay);
+      renderer.EndFrame();
+      host.PollEvents();
+    }
+  } catch (...) {
+    runtime.Stop();
+    throw;
+  }
+  runtime.Stop();
 }
 
 }  // namespace glfw_learn::sandbox
