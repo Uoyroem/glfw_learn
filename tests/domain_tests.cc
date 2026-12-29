@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <iostream>
 
@@ -635,10 +636,11 @@ int main() {
   density_world.StepPhysics(
       0.01,
       domain::PushIntent{true, *light, domain::Vec3i{domain::kGridStep, 0, 0}});
+  const double light_vx = density_world.BodyOf(*light)->vx;
   density_world.StepPhysics(
       0.01,
       domain::PushIntent{true, *heavy, domain::Vec3i{domain::kGridStep, 0, 0}});
-  Expect(density_world.BodyOf(*heavy)->vx < density_world.BodyOf(*light)->vx,
+  Expect(density_world.BodyOf(*heavy)->vx < light_vx,
          "denser body gains less speed from the same push");
 
   domain::World grounded_friction;
@@ -768,6 +770,139 @@ int main() {
   Expect(ground_target.has_value() && ground_hit.Impact(*ground_target, 1) == 0,
          "impact on ground returns zero");
   Expect(ground_hit.All().size() == 1, "ground stays whole after impact");
+
+  Expect(domain::kCellsPerMeter == 4096, "one meter is 4096 grid cells");
+  Expect(domain::LevelExtentMeters(1) == 0.5, "level 1 is half a meter");
+  Expect(domain::LevelExtentMeters(2) == 0.25, "level 2 is a quarter meter");
+
+  domain::World si_fall;
+  const auto si_body = si_fall.AddVoxel(domain::Vec3i{0, 8192, 0}, 1, {});
+  Expect(si_body.has_value(), "si fall body is created");
+  const int si_start = si_fall.Find(*si_body)->origin.y;
+  for (int i = 0; i < 10; ++i) {
+    si_fall.StepPhysics(0.01);
+  }
+  const double fallen_m =
+      static_cast<double>(si_start - si_fall.Find(*si_body)->origin.y) /
+      domain::kCellsPerMeter;
+  const double expected_m = 0.5 * domain::kGravityMps2 * 0.1 * 0.1;
+  Expect(std::fabs(fallen_m - expected_m) < 0.02,
+         "free fall matches earth gravity within a grid step");
+
+  domain::World ride_stack;
+  const auto ride_bottom = ride_stack.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  const auto ride_top = ride_stack.AddVoxel(domain::Vec3i{0, 2048, 0}, 1, {});
+  Expect(ride_bottom.has_value() && ride_top.has_value(),
+         "ride stack is created");
+  for (int i = 0; i < 20; ++i) {
+    ride_stack.StepPhysics(
+        0.05, domain::PushIntent{true, *ride_bottom,
+                                 domain::Vec3i{domain::kGridStep, 0, 0}});
+  }
+  Expect(ride_stack.Find(*ride_bottom)->origin.x > 0 &&
+             ride_stack.Find(*ride_top)->origin.x > 0,
+         "gentle push carries the stacked voxel");
+  Expect(std::fabs(ride_stack.BodyOf(*ride_top)->vx -
+                   ride_stack.BodyOf(*ride_bottom)->vx) < 1.0,
+         "gentle stack keeps matching horizontal speed");
+
+  domain::World slip_stack;
+  const auto slip_bottom = slip_stack.AddVoxel(domain::Vec3i{0, 0, 0}, 2, {});
+  const auto slip_top = slip_stack.AddVoxel(domain::Vec3i{0, 1024, 0}, 2, {});
+  Expect(slip_bottom.has_value() && slip_top.has_value(),
+         "slip stack is created");
+  domain::PushIntent sharp{true, *slip_bottom,
+                           domain::Vec3i{domain::kGridStep, 0, 0}};
+  sharp.sharp = true;
+  slip_stack.StepPhysics(0.005, sharp);
+  Expect(slip_stack.BodyOf(*slip_top)->vx < slip_stack.BodyOf(*slip_bottom)->vx,
+         "sharp push leaves the top slower than the bottom");
+  int slip_guard = 0;
+  while (slip_stack.Find(*slip_bottom)->origin.x <
+             slip_stack.Find(*slip_top)->origin.x + 1024 &&
+         slip_guard < 800) {
+    slip_stack.StepPhysics(0.005);
+    ++slip_guard;
+  }
+  const int top_y_before_fall = slip_stack.Find(*slip_top)->origin.y;
+  for (int i = 0; i < 80; ++i) {
+    slip_stack.StepPhysics(0.005);
+  }
+  Expect(slip_stack.Find(*slip_bottom)->origin.x >=
+                 slip_stack.Find(*slip_top)->origin.x + 1024 &&
+             slip_stack.Find(*slip_top)->origin.y < top_y_before_fall,
+         "top falls after the sharp slide removes its support");
+
+  domain::World clamp_lift;
+  const auto clamp_a = clamp_lift.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  const auto clamp_b = clamp_lift.AddVoxel(domain::Vec3i{2048, 0, 0}, 1, {});
+  const auto clamp_c = clamp_lift.AddVoxel(domain::Vec3i{4096, 0, 0}, 1, {});
+  Expect(clamp_a.has_value() && clamp_b.has_value() && clamp_c.has_value(),
+         "clamp trio is created");
+  domain::PushIntent lift_a{true, *clamp_a, {}};
+  lift_a.dir_y = 1.0;
+  domain::PushIntent lift_c{true, *clamp_c, {}};
+  lift_c.dir_y = 1.0;
+  for (int i = 0; i < 30; ++i) {
+    clamp_lift.StepPhysics(0.05, lift_a);
+    clamp_lift.StepPhysics(0.05, lift_c);
+  }
+  Expect(clamp_lift.Find(*clamp_b)->origin.y > 0,
+         "pressed neighbors lift the middle voxel by friction");
+
+  domain::World clamp_slip;
+  const auto slip_a = clamp_slip.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  const auto slip_b = clamp_slip.AddVoxel(domain::Vec3i{2048, 0, 0}, 1, {},
+                                          domain::VoxelTypeId::Crate);
+  Expect(slip_a.has_value() && slip_b.has_value(),
+         "slip clamp pair is created");
+  clamp_slip.StepPhysics(
+      0.05, domain::PushIntent{true, *slip_a,
+                               domain::Vec3i{domain::kGridStep, 0, 0}});
+  domain::PushIntent lift_slip{true, *slip_a, {}};
+  lift_slip.dir_y = 1.0;
+  const int slip_b_y = clamp_slip.Find(*slip_b)->origin.y;
+  for (int i = 0; i < 20; ++i) {
+    clamp_slip.StepPhysics(0.05, lift_slip);
+  }
+  Expect(clamp_slip.Find(*slip_b)->origin.y <= slip_b_y,
+         "weak side friction lets the middle voxel slip");
+
+  domain::World loose_side;
+  const auto loose_a = loose_side.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  const auto loose_b = loose_side.AddVoxel(domain::Vec3i{4096, 0, 0}, 1, {});
+  Expect(loose_a.has_value() && loose_b.has_value(),
+         "separated side voxels are created");
+  domain::PushIntent lift_loose{true, *loose_a, {}};
+  lift_loose.dir_y = 1.0;
+  for (int i = 0; i < 10; ++i) {
+    loose_side.StepPhysics(0.05, lift_loose);
+  }
+  Expect(loose_side.Find(*loose_b)->origin.y == 0,
+         "unpressed neighbor does not rise with the lifted voxel");
+
+  domain::World diagonal;
+  const auto diag = diagonal.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  Expect(diag.has_value(), "diagonal push body is created");
+  domain::PushIntent diag_push{true, *diag, {}};
+  diag_push.dir_x = 0.70710678;
+  diag_push.dir_z = 0.70710678;
+  diagonal.StepPhysics(0.05, diag_push);
+  Expect(diagonal.BodyOf(*diag)->vx > 0.0 && diagonal.BodyOf(*diag)->vz > 0.0,
+         "look diagonal creates speed on both horizontal axes");
+  int diag_guard = 0;
+  while ((diagonal.Find(*diag)->origin.x == 0 ||
+          diagonal.Find(*diag)->origin.z == 0) &&
+         diag_guard < 80) {
+    diagonal.StepPhysics(0.05, diag_push);
+    ++diag_guard;
+  }
+  Expect(
+      diagonal.Find(*diag)->origin.x > 0 && diagonal.Find(*diag)->origin.z > 0,
+      "diagonal motion still advances by grid steps");
+  Expect(diagonal.Find(*diag)->origin.x % domain::kGridStep == 0 &&
+             diagonal.Find(*diag)->origin.z % domain::kGridStep == 0,
+         "diagonal steps stay on the grid");
 
   const domain::Vec3i look_neg_z =
       sandbox::HorizontalGridStep(0.0f, -1.0f, domain::kGridStep);

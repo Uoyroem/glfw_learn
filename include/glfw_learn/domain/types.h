@@ -86,13 +86,32 @@ enum class VoxelTypeId : std::uint8_t {
   Crate = 2,
 };
 
-inline constexpr double kGravity = 4096.0;
-inline constexpr double kPushAccel = 8192.0;
+inline constexpr double kLevel1Meters = 0.5;
+inline constexpr int kCellsPerMeter = kGridResolution;
+inline constexpr double kGravityMps2 = 9.81;
+inline constexpr double kPushAccelMps2 = 3.0;
+inline constexpr double kSharpPushAccelMps2 = 14.0;
+inline constexpr double kLiftAccelMps2 = 14.0;
+inline constexpr double kSharpPushSeconds = 0.18;
+inline constexpr double kClampAccelMps2 = 12.0;
+
+inline constexpr double CellsFromMeters(double meters) {
+  return meters * static_cast<double>(kCellsPerMeter);
+}
+
+inline constexpr double kGravity = CellsFromMeters(kGravityMps2);
+inline constexpr double kPushAccel = CellsFromMeters(kPushAccelMps2);
+inline constexpr double kSharpPushAccel = CellsFromMeters(kSharpPushAccelMps2);
+inline constexpr double kLiftAccel = CellsFromMeters(kLiftAccelMps2);
+inline constexpr double kClampAccel = CellsFromMeters(kClampAccelMps2);
 inline constexpr double kPlainDensity = 1.0;
 inline constexpr double kCrateDensity = 2.0;
-inline constexpr double kPlainFriction = 0.35;
+inline constexpr double kPlainFriction = 0.55;
+inline constexpr double kPlainKineticFriction = 0.40;
 inline constexpr double kCrateFriction = 0.70;
+inline constexpr double kCrateKineticFriction = 0.50;
 inline constexpr double kGroundFriction = 0.80;
+inline constexpr double kGroundKineticFriction = 0.60;
 inline constexpr int kMaxPushStepsPerFrame = 64;
 inline constexpr int kMaxFallStepsPerFrame = 48;
 
@@ -110,6 +129,10 @@ struct PushIntent {
   bool active = false;
   VoxelId id = 0;
   Vec3i delta{};
+  bool sharp = false;
+  double dir_x = 0;
+  double dir_y = 0;
+  double dir_z = 0;
 };
 
 struct BodyState {
@@ -119,6 +142,7 @@ struct BodyState {
   double density = kPlainDensity;
   double mass = 1.0;
   double friction = kPlainFriction;
+  double kinetic_friction = kPlainKineticFriction;
   double vx = 0;
   double vy = 0;
   double vz = 0;
@@ -151,6 +175,12 @@ inline int LevelFromSize(int size) {
 
 inline int VoxelExtent(int size) {
   return IsPowerOfTwoSize(size) ? kGridResolution / size : 0;
+}
+
+inline double LevelExtentMeters(int level) {
+  const int size = SizeCodeFromLevel(level);
+  const int extent = VoxelExtent(size);
+  return extent > 0 ? static_cast<double>(extent) / kCellsPerMeter : 0.0;
 }
 
 inline bool IsAligned(Vec3i origin, int size) {
