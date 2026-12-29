@@ -243,10 +243,10 @@ void RunSession(application::IWorldStore& store,
 
       const auto drawn = latest_snapshot();
       if (drawn) {
+        presentation.Collect(mesh_runtime);
         presentation.Merge(runtime.DrainPresentationJournal(),
                            drawn->generation);
         presentation.Dispatch(mesh_runtime, drawn);
-        presentation.Collect(mesh_runtime);
         host.SetAiming(PickVoxel(drawn->voxels, camera).has_value());
       }
 
@@ -255,6 +255,7 @@ void RunSession(application::IWorldStore& store,
         last_time = host.TimeSeconds();
         continue;
       }
+      presentation.Collect(mesh_runtime);
       presentation.UploadReady(application::kMaxUploadsPerFrame);
       renderer.Draw(camera.ViewProjection());
       std::vector<application::HudRect> overlay;

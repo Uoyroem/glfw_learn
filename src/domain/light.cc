@@ -144,15 +144,6 @@ bool SegmentHitsBox(Vec3i from, Vec3i to, const Aabb& box) {
   return t1 > 0.001 && t0 < 0.999;
 }
 
-const Voxel* OccupantIn(const std::vector<Voxel>& voxels, Vec3i cell) {
-  for (const Voxel& voxel : voxels) {
-    if (Contains(voxel.Bounds(), cell)) {
-      return &voxel;
-    }
-  }
-  return nullptr;
-}
-
 }  // namespace
 
 LightSampler::LightSampler(const std::vector<Voxel>& voxels) : voxels_(voxels) {
@@ -171,17 +162,47 @@ LightSampler::LightSampler(const std::vector<Voxel>& voxels) : voxels_(voxels) {
         }
       }
     }
+    if (voxels_[i].emissive.level > 0) {
+      lamps_.push_back(i);
+    }
   }
 }
 
+const Voxel* LightSampler::OccupantAt(Vec3i cell) const {
+  const auto bucket = buckets_.find(
+      CellKey(FloorDiv(cell.x, kOverlapCell), FloorDiv(cell.y, kOverlapCell),
+              FloorDiv(cell.z, kOverlapCell)));
+  if (bucket == buckets_.end()) {
+    return nullptr;
+  }
+  for (const std::size_t index : bucket->second) {
+    if (Contains(voxels_[index].Bounds(), cell)) {
+      return &voxels_[index];
+    }
+  }
+  return nullptr;
+}
+
 LightRgb LightSampler::At(Vec3i cell) const {
+  const std::uint64_t key = CellKey(cell.x, cell.y, cell.z);
+  const auto cached = cache_.find(key);
+  if (cached != cache_.end()) {
+    return cached->second;
+  }
+  const LightRgb received = Compute(cell);
+  cache_.emplace(key, received);
+  return received;
+}
+
+LightRgb LightSampler::Compute(Vec3i cell) const {
   LightRgb received{};
-  const Voxel* occupant = OccupantIn(voxels_, cell);
+  const Voxel* occupant = OccupantAt(cell);
   if (occupant != nullptr && occupant->emissive.level > 0) {
     received = SeedLight(occupant->emissive);
   }
 
-  for (const Voxel& lamp : voxels_) {
+  for (const std::size_t lamp_index : lamps_) {
+    const Voxel& lamp = voxels_[lamp_index];
     const LightRgb seed = SeedLight(lamp.emissive);
     if (EmptyLight(seed)) {
       continue;
