@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -15,6 +16,24 @@ struct SectionId {
 
   bool operator==(const SectionId& other) const {
     return x == other.x && y == other.y && z == other.z;
+  }
+
+  bool operator<(const SectionId& other) const {
+    if (x != other.x) {
+      return x < other.x;
+    }
+    if (y != other.y) {
+      return y < other.y;
+    }
+    return z < other.z;
+  }
+};
+
+struct SectionIdHash {
+  std::size_t operator()(const SectionId& id) const {
+    return (static_cast<std::size_t>(id.x) * 73856093u) ^
+           (static_cast<std::size_t>(id.y) * 19349663u) ^
+           (static_cast<std::size_t>(id.z) * 83492791u);
   }
 };
 
@@ -66,8 +85,8 @@ class ISectionIndex {
 class IMesher {
  public:
   virtual ~IMesher() = default;
-  virtual SectionMesh Build(SectionId id,
-                            const std::vector<domain::Voxel>& snapshot) const = 0;
+  virtual SectionMesh Build(
+      SectionId id, const std::vector<domain::Voxel>& snapshot) const = 0;
 };
 
 class IGpuCache {

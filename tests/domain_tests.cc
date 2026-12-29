@@ -3,7 +3,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "glfw_learn/adapters/memory/memory_world_store.h"
@@ -11,7 +13,9 @@
 #include "glfw_learn/adapters/platform/touch_controls.h"
 #include "glfw_learn/adapters/sections/section_index.h"
 #include "glfw_learn/application/fixed_step.h"
+#include "glfw_learn/application/mesh_runtime.h"
 #include "glfw_learn/application/physics_runtime.h"
+#include "glfw_learn/application/presentation_runtime.h"
 #include "glfw_learn/application/push_machine.h"
 #include "glfw_learn/application/usecases.h"
 #include "glfw_learn/application/world_snapshot.h"
@@ -32,12 +36,18 @@ void Expect(bool condition, const char* message) {
 
 class CountingGpu final : public glfw_learn::application::IGpuCache {
  public:
-  void Upload(glfw_learn::application::SectionId,
-              const glfw_learn::application::SectionMesh&) override {
+  void Upload(glfw_learn::application::SectionId id,
+              const glfw_learn::application::SectionMesh& mesh) override {
     ++uploads;
+    uploaded.push_back(id);
+    last_index_count[id] = mesh.indices.size();
   }
 
   int uploads = 0;
+  std::vector<glfw_learn::application::SectionId> uploaded;
+  std::unordered_map<glfw_learn::application::SectionId, std::size_t,
+                     glfw_learn::application::SectionIdHash>
+      last_index_count;
 };
 
 bool WaitForSteps(glfw_learn::application::PhysicsRuntime& runtime,
@@ -1077,22 +1087,140 @@ int main() {
   adapters::SectionIndex sync_sections;
   adapters::NaiveMesher sync_mesher;
   CountingGpu sync_gpu;
-  application::SyncPresentation sync_presentation(sync_sections, sync_mesher,
-                                                  sync_gpu);
+  application::PresentationRuntime sync_presentation(sync_sections, sync_mesher,
+                                                     sync_gpu);
   const application::WorldSnapshot published =
       application::CaptureWorldSnapshot(sync_store.GetWorld(), 1);
-  sync_presentation.Execute(published);
-  Expect(sync_gpu.uploads > 0, "published snapshot rebuilds dirty sections");
+  sync_presentation.Bootstrap(published);
+  Expect(sync_gpu.uploads > application::kMaxUploadsPerFrame,
+         "bootstrap uploads every demo section without the frame cap");
+  Expect(sync_presentation.DirtyCount() == 0,
+         "bootstrap clears dirty sections after uploading them");
   domain::FaceProps snapshot_paint;
   snapshot_paint.r = 220;
   snapshot_paint.g = 40;
   snapshot_paint.b = 40;
   Expect(sync_store.GetWorld().SetFace(1, domain::FaceDir::Top, snapshot_paint),
          "live world can still journal a face change after publish");
-  sync_presentation.Execute(published);
   const auto leftover = sync_store.DrainChanges();
   Expect(!leftover.empty(),
-         "SyncPresentation after publish does not drain the live store");
+         "presentation bootstrap does not drain the live store");
+
+  adapters::MemoryWorldStore journal_store;
+  journal_store.GetWorld().AddVoxel(domain::Vec3i{0, 4096, 0}, 1, {});
+  journal_store.GetWorld().AddVoxel(domain::Vec3i{65536, 4096, 0}, 1, {});
+  application::PhysicsRuntime journal_runtime(journal_store);
+  journal_runtime.DrainPresentationJournal();
+  journal_runtime.RunTick(0.1, true);
+  journal_runtime.RunTick(0.1, true);
+  const auto skipped_journal = journal_runtime.DrainPresentationJournal();
+  adapters::SectionIndex journal_sections;
+  adapters::NaiveMesher journal_mesher;
+  CountingGpu journal_gpu;
+  application::PresentationRuntime journal_presentation(
+      journal_sections, journal_mesher, journal_gpu);
+  const auto latest_journal = journal_runtime.LatestSnapshot();
+  journal_presentation.Merge(skipped_journal, latest_journal->generation);
+  Expect(
+      journal_presentation.Dirty(adapters::SectionOf(domain::Vec3i{0, 0, 0})) &&
+          journal_presentation.Dirty(
+              adapters::SectionOf(domain::Vec3i{65536, 0, 0})),
+      "skipped snapshot generations still dirty both moved sections");
+
+  domain::World coalesce_world;
+  const auto coalesce_id =
+      coalesce_world.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  Expect(coalesce_id.has_value() &&
+             coalesce_world.Push(*coalesce_id, domain::Vec3i{1, 0, 0}),
+         "coalesce voxel can move by one cell");
+  const auto first_move = application::CaptureWorldSnapshot(coalesce_world, 1);
+  Expect(coalesce_world.Push(*coalesce_id, domain::Vec3i{1, 0, 0}),
+         "coalesce voxel can move again");
+  const auto second_move = application::CaptureWorldSnapshot(coalesce_world, 2);
+  adapters::SectionIndex coalesce_sections;
+  adapters::NaiveMesher coalesce_mesher;
+  CountingGpu coalesce_gpu;
+  application::PresentationRuntime coalesce_presentation(
+      coalesce_sections, coalesce_mesher, coalesce_gpu);
+  std::vector<domain::WorldChange> coalesced = first_move.changes;
+  coalesced.insert(coalesced.end(), second_move.changes.begin(),
+                   second_move.changes.end());
+  coalesce_presentation.Merge(first_move.changes, 1);
+  const std::size_t dirty_after_first = coalesce_presentation.DirtyCount();
+  coalesce_presentation.Merge(second_move.changes, 2);
+  Expect(dirty_after_first > 0 &&
+             coalesce_presentation.DirtyCount() == dirty_after_first,
+         "repeated dirt of one section collapses to a single dirty entry");
+  Expect(coalesce_presentation.TargetGeneration(
+             adapters::SectionOf(domain::Vec3i{0, 0, 0})) == 2,
+         "coalesced section targets the latest generation");
+
+  adapters::SectionIndex cap_sections;
+  adapters::NaiveMesher cap_mesher;
+  CountingGpu cap_gpu;
+  application::PresentationRuntime cap_presentation(cap_sections, cap_mesher,
+                                                    cap_gpu);
+  std::vector<domain::WorldChange> cap_changes;
+  for (int i = 0; i < 5; ++i) {
+    domain::WorldChange change;
+    change.kind = domain::ChangeKind::Moved;
+    change.bounds = domain::Aabb{domain::Vec3i{i * 65536 + 32, 32, 32},
+                                 domain::Vec3i{i * 65536 + 48, 48, 48}};
+    cap_changes.push_back(change);
+  }
+  cap_presentation.Merge(cap_changes, 3);
+  Expect(cap_presentation.DirtyCount() == 5,
+         "five moved sections stay dirty before upload");
+  for (int i = 0; i < 5; ++i) {
+    cap_presentation.AcceptReady(application::SectionId{i, 0, 0}, 3, {});
+  }
+  Expect(cap_presentation.UploadReady(application::kMaxUploadsPerFrame) == 4,
+         "upload cap applies at most four ready meshes");
+  Expect(cap_presentation.DirtyCount() == 1,
+         "section stays dirty until the upload cap lets it through");
+
+  adapters::SectionIndex stale_sections;
+  adapters::NaiveMesher stale_mesher;
+  CountingGpu stale_gpu;
+  application::PresentationRuntime stale_presentation(
+      stale_sections, stale_mesher, stale_gpu);
+  domain::WorldChange stale_change;
+  stale_change.kind = domain::ChangeKind::Moved;
+  stale_change.bounds =
+      domain::Aabb{domain::Vec3i{32, 32, 32}, domain::Vec3i{48, 48, 48}};
+  stale_presentation.Merge({stale_change}, 3);
+  stale_presentation.AcceptReady(application::SectionId{0, 0, 0}, 2, {});
+  Expect(stale_presentation.UploadReady(application::kMaxUploadsPerFrame) == 0,
+         "stale ready mesh is not uploaded");
+  Expect(stale_presentation.Dirty(application::SectionId{0, 0, 0}),
+         "stale mesh leaves the section dirty");
+
+  domain::World removed_world;
+  const auto removed_id = removed_world.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  removed_world.DrainChanges();
+  Expect(removed_id.has_value() && removed_world.RemoveVoxel(*removed_id),
+         "voxel can be removed for empty mesh upload");
+  const auto removed_snapshot =
+      application::CaptureWorldSnapshot(removed_world, 4);
+  adapters::SectionIndex removed_sections;
+  adapters::NaiveMesher removed_mesher;
+  CountingGpu removed_gpu;
+  application::PresentationRuntime removed_presentation(
+      removed_sections, removed_mesher, removed_gpu);
+  removed_presentation.Merge(removed_snapshot.changes, 4);
+  const application::SectionId removed_section{0, 0, 0};
+  Expect(removed_presentation.Dirty(removed_section),
+         "removed voxel dirties its section");
+  const auto empty_mesh = removed_mesher.Build(
+      removed_section, application::VoxelsOverlapping(
+                           removed_snapshot.voxels,
+                           removed_sections.SnapshotBounds(removed_section)));
+  removed_presentation.AcceptReady(removed_section, 4, empty_mesh);
+  Expect(
+      removed_presentation.UploadReady(application::kMaxUploadsPerFrame) == 1,
+      "removed section uploads its empty mesh");
+  Expect(removed_gpu.last_index_count[removed_section] == 0,
+         "removed section upload clears the mesh indices");
 
   domain::World neighbor_world;
   const auto left = neighbor_world.AddVoxel(domain::Vec3i{63488, 0, 0}, 1, {});
@@ -1126,6 +1254,27 @@ int main() {
       neighbor_mesher.Build(left_section, without_neighbor);
   Expect(with_neighbor.indices.size() < missing_neighbor.indices.size(),
          "missing section neighbor changes the meshed faces");
+
+  application::MeshRuntime mesh_runtime(neighbor_sections, neighbor_mesher);
+  mesh_runtime.Start();
+  Expect(mesh_runtime.HasLiveThread(), "mesh worker starts");
+  auto neighbor_ptr =
+      std::make_shared<application::WorldSnapshot>(neighbor_snapshot);
+  mesh_runtime.Submit(neighbor_ptr, left_section, neighbor_snapshot.generation);
+  std::vector<application::MeshResult> built;
+  for (int i = 0; i < 200 && built.empty(); ++i) {
+    built = mesh_runtime.DrainReady();
+    if (built.empty()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  }
+  Expect(built.size() == 1, "mesh worker returns the requested section");
+  Expect(!built.empty() &&
+             built.front().mesh.indices.size() == with_neighbor.indices.size(),
+         "mesh worker matches the synchronous neighbor mesh");
+  mesh_runtime.Stop();
+  Expect(!mesh_runtime.HasLiveThread(),
+         "stopping the mesh runtime joins the worker");
 
   adapters::MemoryWorldStore pause_store;
   const auto falling_id =

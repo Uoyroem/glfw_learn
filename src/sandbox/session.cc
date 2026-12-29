@@ -7,7 +7,9 @@
 #include <utility>
 #include <vector>
 
+#include "glfw_learn/application/mesh_runtime.h"
 #include "glfw_learn/application/physics_runtime.h"
+#include "glfw_learn/application/presentation_runtime.h"
 #include "glfw_learn/application/push_machine.h"
 #include "glfw_learn/application/usecases.h"
 #include "glfw_learn/application/world_snapshot.h"
@@ -90,7 +92,8 @@ void RunSession(application::IWorldStore& store,
                 application::IRenderer& renderer, ISessionHost& host) {
   application::CreateDemoWorld(store).Execute();
   application::PhysicsRuntime runtime(store);
-  application::SyncPresentation sync(sections, mesher, gpu);
+  application::MeshRuntime mesh_runtime(sections, mesher);
+  application::PresentationRuntime presentation(sections, mesher, gpu);
   application::PushMachine push_machine;
   ui::Menu menu;
 
@@ -102,21 +105,20 @@ void RunSession(application::IWorldStore& store,
   float last_time = host.TimeSeconds();
   bool painted = false;
   int last_impact_force = 0;
-  std::uint64_t synced_generation = 0;
 
   auto latest_snapshot = [&]() { return runtime.LatestSnapshot(); };
-  auto sync_snapshot = [&](const application::WorldSnapshot& snapshot) {
-    if (snapshot.generation == synced_generation) {
-      return;
-    }
-    sync.Execute(snapshot);
-    synced_generation = snapshot.generation;
-  };
 
   if (const auto first = latest_snapshot()) {
-    sync_snapshot(*first);
+    presentation.Bootstrap(*first);
+    runtime.DrainPresentationJournal();
   }
+  mesh_runtime.Start();
   runtime.Start();
+
+  auto stop_workers = [&]() {
+    mesh_runtime.Stop();
+    runtime.Stop();
+  };
 
   try {
     while (!host.ShouldClose()) {
@@ -239,8 +241,12 @@ void RunSession(application::IWorldStore& store,
       runtime.SetHoldIntent(calm);
       runtime.Wake(static_cast<double>(delta_time), true);
 
-      if (const auto drawn = latest_snapshot()) {
-        sync_snapshot(*drawn);
+      const auto drawn = latest_snapshot();
+      if (drawn) {
+        presentation.Merge(runtime.DrainPresentationJournal(),
+                           drawn->generation);
+        presentation.Dispatch(mesh_runtime, drawn);
+        presentation.Collect(mesh_runtime);
         host.SetAiming(PickVoxel(drawn->voxels, camera).has_value());
       }
 
@@ -249,6 +255,7 @@ void RunSession(application::IWorldStore& store,
         last_time = host.TimeSeconds();
         continue;
       }
+      presentation.UploadReady(application::kMaxUploadsPerFrame);
       renderer.Draw(camera.ViewProjection());
       std::vector<application::HudRect> overlay;
       if (host.ShowTouchHud()) {
@@ -261,10 +268,10 @@ void RunSession(application::IWorldStore& store,
       host.PollEvents();
     }
   } catch (...) {
-    runtime.Stop();
+    stop_workers();
     throw;
   }
-  runtime.Stop();
+  stop_workers();
 }
 
 }  // namespace glfw_learn::sandbox

@@ -59,6 +59,7 @@ VulkanSectionCache::VulkanSectionCache(const IVulkanSurface& surface,
 VulkanSectionCache::~VulkanSectionCache() {
   if (device_ != VK_NULL_HANDLE) {
     vkDeviceWaitIdle(device_);
+    FlushRetiredBuffers();
     for (auto& [_, section] : sections_) {
       DestroyBuffer(section.vertices);
       DestroyBuffer(section.indices);
@@ -104,21 +105,20 @@ VulkanSectionCache::~VulkanSectionCache() {
 
 void VulkanSectionCache::Upload(application::SectionId id,
                                 const application::SectionMesh& mesh) {
-  vkDeviceWaitIdle(device_);
   GpuSection& section = sections_[id];
-  DestroyBuffer(section.vertices);
-  DestroyBuffer(section.indices);
   section.index_count = static_cast<std::uint32_t>(mesh.indices.size());
   if (mesh.vertices.empty() || mesh.indices.empty()) {
+    section.index_count = 0;
+    RetireBuffer(section.vertices);
+    RetireBuffer(section.indices);
     return;
   }
 
-  section.vertices = CreateBuffer(
-      sizeof(application::MeshVertex) * mesh.vertices.size(),
-      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, mesh.vertices.data());
-  section.indices = CreateBuffer(
-      sizeof(std::uint32_t) * mesh.indices.size(),
-      VK_BUFFER_USAGE_INDEX_BUFFER_BIT, mesh.indices.data());
+  WriteBuffer(section.vertices,
+              sizeof(application::MeshVertex) * mesh.vertices.size(),
+              VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, mesh.vertices.data());
+  WriteBuffer(section.indices, sizeof(std::uint32_t) * mesh.indices.size(),
+              VK_BUFFER_USAGE_INDEX_BUFFER_BIT, mesh.indices.data());
 }
 
 void VulkanSectionCache::NoteSurfaceResult(VkResult result) {
@@ -142,6 +142,7 @@ bool VulkanSectionCache::BeginFrame() {
       return false;
     }
     Check(waited, "Failed to wait for Vulkan frame fence");
+    FlushRetiredBuffers();
   }
   if (swapchain_ == VK_NULL_HANDLE || swapchain_dirty_) {
     if (!RecreateSwapchain()) {
@@ -151,8 +152,8 @@ bool VulkanSectionCache::BeginFrame() {
   DestroyBuffer(overlay_vertices_);
 
   const VkResult acquired =
-      vkAcquireNextImageKHR(device_, swapchain_, kVulkanWaitNs, image_available_,
-                            VK_NULL_HANDLE, &image_index_);
+      vkAcquireNextImageKHR(device_, swapchain_, kVulkanWaitNs,
+                            image_available_, VK_NULL_HANDLE, &image_index_);
   if (acquired == VK_TIMEOUT) {
     return false;
   }
@@ -202,7 +203,8 @@ bool VulkanSectionCache::BeginFrame() {
   VkRect2D scissor{};
   scissor.extent = swapchain_extent_;
   vkCmdSetScissor(command_buffer_, 0, 1, &scissor);
-  vkCmdBindPipeline(command_buffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
+  vkCmdBindPipeline(command_buffer_, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    pipeline_);
   frame_open_ = true;
   return true;
 }
@@ -315,7 +317,8 @@ void VulkanSectionCache::EndFrame() {
     NoteSurfaceResult(presented);
 #if defined(__ANDROID__)
     __android_log_print(ANDROID_LOG_INFO, "glfw_learn",
-                        "swapchain present result %d", static_cast<int>(presented));
+                        "swapchain present result %d",
+                        static_cast<int>(presented));
 #endif
     return;
   }
@@ -408,8 +411,8 @@ void VulkanSectionCache::CreateDevice() {
                                        &extension_count, available.data());
   maintenance1_ = false;
   for (const VkExtensionProperties& extension : available) {
-    if (std::strcmp(extension.extensionName, VK_KHR_MAINTENANCE1_EXTENSION_NAME) ==
-        0) {
+    if (std::strcmp(extension.extensionName,
+                    VK_KHR_MAINTENANCE1_EXTENSION_NAME) == 0) {
       maintenance1_ = true;
     }
   }
@@ -435,14 +438,14 @@ bool VulkanSectionCache::CreateSwapchain() {
   vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device_, surface_, &caps);
 
   std::uint32_t format_count = 0;
-  vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device_, surface_, &format_count,
-                                       nullptr);
+  vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device_, surface_,
+                                       &format_count, nullptr);
   std::vector<VkSurfaceFormatKHR> formats(format_count);
   if (format_count == 0) {
     return false;
   }
-  vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device_, surface_, &format_count,
-                                       formats.data());
+  vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device_, surface_,
+                                       &format_count, formats.data());
   VkSurfaceFormatKHR chosen = formats.front();
   for (const VkSurfaceFormatKHR& format : formats) {
     if (format.format == VK_FORMAT_B8G8R8A8_UNORM &&
@@ -654,8 +657,8 @@ void VulkanSectionCache::CreateDepthResources() {
   VkMemoryAllocateInfo alloc{};
   alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
   alloc.allocationSize = requirements.size;
-  alloc.memoryTypeIndex = FindMemoryType(
-      requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  alloc.memoryTypeIndex = FindMemoryType(requirements.memoryTypeBits,
+                                         VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   Check(vkAllocateMemory(device_, &alloc, nullptr, &depth_memory_),
         "Failed to allocate Vulkan depth memory");
   Check(vkBindImageMemory(device_, depth_image_, depth_memory_, 0),
@@ -724,7 +727,8 @@ void VulkanSectionCache::CreatePipeline() {
   attributes[1].offset = sizeof(float) * 3;
 
   VkPipelineVertexInputStateCreateInfo vertex_input{};
-  vertex_input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+  vertex_input.sType =
+      VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
   vertex_input.vertexBindingDescriptionCount = 1;
   vertex_input.pVertexBindingDescriptions = &binding;
   vertex_input.vertexAttributeDescriptionCount = 2;
@@ -835,7 +839,8 @@ void VulkanSectionCache::CreateHudPipeline() {
   attributes[1].offset = sizeof(float) * 2;
 
   VkPipelineVertexInputStateCreateInfo vertex_input{};
-  vertex_input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+  vertex_input.sType =
+      VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
   vertex_input.vertexBindingDescriptionCount = 1;
   vertex_input.pVertexBindingDescriptions = &binding;
   vertex_input.vertexAttributeDescriptionCount = 2;
@@ -986,6 +991,38 @@ void VulkanSectionCache::DestroyBuffer(Buffer& buffer) {
   buffer = {};
 }
 
+void VulkanSectionCache::RetireBuffer(Buffer& buffer) {
+  if (buffer.handle == VK_NULL_HANDLE && buffer.memory == VK_NULL_HANDLE) {
+    buffer = {};
+    return;
+  }
+  pending_destroy_after_fence_.push_back(buffer);
+  buffer = {};
+}
+
+void VulkanSectionCache::FlushRetiredBuffers() {
+  for (Buffer& buffer : pending_destroy_after_fence_) {
+    DestroyBuffer(buffer);
+  }
+  pending_destroy_after_fence_.clear();
+}
+
+void VulkanSectionCache::WriteBuffer(Buffer& buffer, VkDeviceSize size,
+                                     VkBufferUsageFlags usage,
+                                     const void* data) {
+  if (buffer.handle != VK_NULL_HANDLE && buffer.capacity >= size) {
+    void* mapped = nullptr;
+    Check(vkMapMemory(device_, buffer.memory, 0, size, 0, &mapped),
+          "Failed to map Vulkan buffer memory");
+    std::memcpy(mapped, data, static_cast<std::size_t>(size));
+    vkUnmapMemory(device_, buffer.memory);
+    return;
+  }
+  Buffer next = CreateBuffer(size, usage, data);
+  RetireBuffer(buffer);
+  buffer = next;
+}
+
 VulkanSectionCache::Buffer VulkanSectionCache::CreateBuffer(
     VkDeviceSize size, VkBufferUsageFlags usage, const void* data) {
   Buffer buffer;
@@ -1015,6 +1052,7 @@ VulkanSectionCache::Buffer VulkanSectionCache::CreateBuffer(
         "Failed to map Vulkan buffer memory");
   std::memcpy(mapped, data, static_cast<std::size_t>(size));
   vkUnmapMemory(device_, buffer.memory);
+  buffer.capacity = size;
   return buffer;
 }
 
@@ -1035,7 +1073,8 @@ VkShaderModule VulkanSectionCache::LoadShader(
     const std::filesystem::path& relative) const {
   const std::vector<char> bytes = ReadBinary(resources_->Root() / relative);
   if (bytes.size() % 4 != 0) {
-    throw std::runtime_error("SPIR-V size is not aligned: " + relative.string());
+    throw std::runtime_error("SPIR-V size is not aligned: " +
+                             relative.string());
   }
   std::vector<std::uint32_t> code(bytes.size() / 4);
   std::memcpy(code.data(), bytes.data(), bytes.size());
@@ -1051,7 +1090,8 @@ VkShaderModule VulkanSectionCache::LoadShader(
 }
 
 VkFormat VulkanSectionCache::FindDepthFormat() const {
-  const VkFormat candidates[] = {VK_FORMAT_D32_SFLOAT, VK_FORMAT_D32_SFLOAT_S8_UINT,
+  const VkFormat candidates[] = {VK_FORMAT_D32_SFLOAT,
+                                 VK_FORMAT_D32_SFLOAT_S8_UINT,
                                  VK_FORMAT_D24_UNORM_S8_UINT};
   for (VkFormat format : candidates) {
     VkFormatProperties properties{};
