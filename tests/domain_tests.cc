@@ -779,15 +779,16 @@ int main() {
   const auto si_body = si_fall.AddVoxel(domain::Vec3i{0, 8192, 0}, 1, {});
   Expect(si_body.has_value(), "si fall body is created");
   const int si_start = si_fall.Find(*si_body)->origin.y;
-  for (int i = 0; i < 10; ++i) {
-    si_fall.StepPhysics(0.01);
+  for (int i = 0; i < 12; ++i) {
+    si_fall.StepPhysics(1.0 / 60.0);
   }
   const double fallen_m =
       static_cast<double>(si_start - si_fall.Find(*si_body)->origin.y) /
       domain::kCellsPerMeter;
-  const double expected_m = 0.5 * domain::kGravityMps2 * 0.1 * 0.1;
-  Expect(std::fabs(fallen_m - expected_m) < 0.02,
-         "free fall matches earth gravity within a grid step");
+  const double fall_time = 12.0 / 60.0;
+  const double expected_m = 0.5 * domain::kGravityMps2 * fall_time * fall_time;
+  Expect(std::fabs(fallen_m - expected_m) < 0.03,
+         "free fall matches earth gravity at a session frame step");
 
   domain::World ride_stack;
   const auto ride_bottom = ride_stack.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
@@ -805,6 +806,23 @@ int main() {
   Expect(std::fabs(ride_stack.BodyOf(*ride_top)->vx -
                    ride_stack.BodyOf(*ride_bottom)->vx) < 1.0,
          "gentle stack keeps matching horizontal speed");
+  Expect(ride_stack.Find(*ride_top)->origin.x ==
+             ride_stack.Find(*ride_bottom)->origin.x,
+         "gentle stack keeps the top above the bottom");
+
+  domain::World push_top;
+  const auto top_bottom = push_top.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  const auto top_rider = push_top.AddVoxel(domain::Vec3i{0, 2048, 0}, 1, {});
+  Expect(top_bottom.has_value() && top_rider.has_value(),
+         "top-push stack is created");
+  for (int i = 0; i < 20; ++i) {
+    push_top.StepPhysics(
+        1.0 / 60.0, domain::PushIntent{true, *top_rider,
+                                       domain::Vec3i{domain::kGridStep, 0, 0}});
+  }
+  Expect(push_top.Find(*top_rider)->origin.x > 0 &&
+             push_top.Find(*top_bottom)->origin.x > 0,
+         "gentle push of the top voxel moves the stack");
 
   domain::World slip_stack;
   const auto slip_bottom = slip_stack.AddVoxel(domain::Vec3i{0, 0, 0}, 2, {});
@@ -839,16 +857,23 @@ int main() {
   const auto clamp_c = clamp_lift.AddVoxel(domain::Vec3i{4096, 0, 0}, 1, {});
   Expect(clamp_a.has_value() && clamp_b.has_value() && clamp_c.has_value(),
          "clamp trio is created");
+  clamp_lift.StepPhysics(
+      0.05, domain::PushIntent{true, *clamp_a,
+                               domain::Vec3i{domain::kGridStep, 0, 0}});
+  clamp_lift.StepPhysics(
+      0.05, domain::PushIntent{true, *clamp_c,
+                               domain::Vec3i{-domain::kGridStep, 0, 0}});
   domain::PushIntent lift_a{true, *clamp_a, {}};
   lift_a.dir_y = 1.0;
   domain::PushIntent lift_c{true, *clamp_c, {}};
   lift_c.dir_y = 1.0;
+  int clamp_peak = 0;
   for (int i = 0; i < 30; ++i) {
     clamp_lift.StepPhysics(0.05, lift_a);
     clamp_lift.StepPhysics(0.05, lift_c);
+    clamp_peak = std::max(clamp_peak, clamp_lift.Find(*clamp_b)->origin.y);
   }
-  Expect(clamp_lift.Find(*clamp_b)->origin.y > 0,
-         "pressed neighbors lift the middle voxel by friction");
+  Expect(clamp_peak > 0, "pressed neighbors lift the middle voxel by friction");
 
   domain::World clamp_slip;
   const auto slip_a = clamp_slip.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});

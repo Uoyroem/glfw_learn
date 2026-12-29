@@ -47,8 +47,10 @@ Vec3i AxisDelta(Axis axis, int sign) {
   return Vec3i{0, sign * kGridStep, 0};
 }
 
-int PushStepCap(int extent) {
-  return std::max(1, std::min(kMaxPushStepsPerFrame, extent / 16));
+int StepBudget(double velocity, double dt) {
+  const int needed = static_cast<int>(std::ceil(std::fabs(velocity) * dt)) + 1;
+  const int safety = static_cast<int>(std::ceil(kMaxSpeed * dt)) + 2;
+  return std::max(1, std::min(needed, safety));
 }
 
 double HorizLength(double x, double z) { return std::sqrt(x * x + z * z); }
@@ -176,16 +178,28 @@ int World::StepPhysics(double dt, PushIntent push) {
     layer.max.y = layer.min.y;
     layer.min.y -= kGridStep;
     VoxelId best = 0;
+    int best_overlap = 0;
     if (layer.min.y < layer.max.y) {
       std::vector<VoxelId> candidates;
       CollectOverlapping(layer, candidates);
+      std::sort(candidates.begin(), candidates.end());
       for (const VoxelId other_id : candidates) {
         if (other_id == voxel.id) {
           continue;
         }
-        if (Overlaps(layer, voxels_.at(other_id).Bounds())) {
+        const Aabb other = voxels_.at(other_id).Bounds();
+        if (!Overlaps(layer, other)) {
+          continue;
+        }
+        const int overlap_x = std::min(layer.max.x, other.max.x) -
+                              std::max(layer.min.x, other.min.x);
+        const int overlap_z = std::min(layer.max.z, other.max.z) -
+                              std::max(layer.min.z, other.min.z);
+        const int overlap = std::max(0, overlap_x) * std::max(0, overlap_z);
+        if (overlap > best_overlap ||
+            (overlap == best_overlap && (best == 0 || other_id < best))) {
+          best_overlap = overlap;
           best = other_id;
-          break;
         }
       }
     }
@@ -258,8 +272,14 @@ int World::StepPhysics(double dt, PushIntent push) {
                                         velocity.z - support_velocity.z);
     const double stick_speed = CellsFromMeters(0.05);
     if (support_accel <= mu_s * kGravity && relative <= stick_speed) {
-      velocity.x = support_velocity.x;
-      velocity.z = support_velocity.z;
+      if (push.active && push.id == id && !IsStatic(support_id)) {
+        Velocity& driven_support =
+            impl_->registry.get<Velocity>(support_entity);
+        driven_support.x = velocity.x;
+        driven_support.z = velocity.z;
+      }
+      velocity.x = impl_->registry.get<Velocity>(support_entity).x;
+      velocity.z = impl_->registry.get<Velocity>(support_entity).z;
       remainder.x = impl_->registry.get<StepRemainder>(support_entity).x;
       remainder.z = impl_->registry.get<StepRemainder>(support_entity).z;
     } else {
@@ -289,15 +309,48 @@ int World::StepPhysics(double dt, PushIntent push) {
     }
     std::vector<VoxelId> candidates;
     CollectOverlapping(side, candidates);
+    std::sort(candidates.begin(), candidates.end());
+    VoxelId best = 0;
     for (const VoxelId other_id : candidates) {
       if (other_id == voxel.id) {
         continue;
       }
       if (FacesTouch(voxel, voxels_.at(other_id), axis)) {
-        return other_id;
+        best = other_id;
+        break;
       }
     }
-    return 0;
+    return best;
+  };
+
+  auto touching_neighbors = [this](const Voxel& voxel, int axis, int sign) {
+    std::vector<VoxelId> found;
+    Aabb side = voxel.Bounds();
+    if (axis == 0) {
+      if (sign > 0) {
+        side.min.x = side.max.x;
+        side.max.x += kGridStep;
+      } else {
+        side.max.x = side.min.x;
+        side.min.x -= kGridStep;
+      }
+    } else if (sign > 0) {
+      side.min.z = side.max.z;
+      side.max.z += kGridStep;
+    } else {
+      side.max.z = side.min.z;
+      side.min.z -= kGridStep;
+    }
+    std::vector<VoxelId> candidates;
+    CollectOverlapping(side, candidates);
+    std::sort(candidates.begin(), candidates.end());
+    for (const VoxelId other_id : candidates) {
+      if (other_id != voxel.id &&
+          FacesTouch(voxel, voxels_.at(other_id), axis)) {
+        found.push_back(other_id);
+      }
+    }
+    return found;
   };
 
   auto remember_press = [this](VoxelId a, VoxelId b) {
@@ -314,19 +367,16 @@ int World::StepPhysics(double dt, PushIntent push) {
 
   if (push.active && horiz > 1.0e-9 && Find(push.id) != nullptr) {
     const Voxel& pusher = *Find(push.id);
-    const int axis = std::fabs(dir_x) >= std::fabs(dir_z) ? 0 : 1;
-    const int sign =
-        axis == 0 ? (dir_x >= 0.0 ? 1 : -1) : (dir_z >= 0.0 ? 1 : -1);
-    remember_press(push.id, touching_neighbor(pusher, axis, sign));
-  }
-
-  for (const auto& [id, voxel] : voxels_) {
-    for (const int axis : {0, 1}) {
-      const VoxelId left = touching_neighbor(voxel, axis, -1);
-      const VoxelId right = touching_neighbor(voxel, axis, 1);
-      if (left != 0 && right != 0) {
-        remember_press(id, left);
-        remember_press(id, right);
+    if (std::fabs(dir_x) > 1.0e-6) {
+      for (const VoxelId other :
+           touching_neighbors(pusher, 0, dir_x >= 0.0 ? 1 : -1)) {
+        remember_press(push.id, other);
+      }
+    }
+    if (std::fabs(dir_z) > 1.0e-6) {
+      for (const VoxelId other :
+           touching_neighbors(pusher, 1, dir_z >= 0.0 ? 1 : -1)) {
+        remember_press(push.id, other);
       }
     }
   }
@@ -410,13 +460,9 @@ int World::StepPhysics(double dt, PushIntent push) {
       continue;
     }
     Velocity& velocity = impl_->registry.get<Velocity>(entity);
-    const int extent = std::max(1, voxel->Extent());
-    const double max_horiz = static_cast<double>(PushStepCap(extent)) / dt;
-    const double max_up = max_horiz;
-    const double max_down = static_cast<double>(kMaxFallStepsPerFrame) / dt;
-    velocity.x = std::clamp(velocity.x, -max_horiz, max_horiz);
-    velocity.z = std::clamp(velocity.z, -max_horiz, max_horiz);
-    velocity.y = std::clamp(velocity.y, -max_down, max_up);
+    velocity.x = std::clamp(velocity.x, -kMaxSpeed, kMaxSpeed);
+    velocity.z = std::clamp(velocity.z, -kMaxSpeed, kMaxSpeed);
+    velocity.y = std::clamp(velocity.y, -kMaxSpeed, kMaxSpeed);
   }
 
   int moved = 0;
@@ -451,11 +497,7 @@ int World::StepPhysics(double dt, PushIntent push) {
       }
       axis_remainder += axis_velocity * dt;
 
-      const Voxel* voxel = Find(id);
-      const int extent = voxel != nullptr ? std::max(1, voxel->Extent()) : 1;
-      const int step_cap = axis == Axis::Y && axis_velocity < 0.0
-                               ? kMaxFallStepsPerFrame
-                               : PushStepCap(extent);
+      const int step_cap = StepBudget(axis_velocity, dt);
       int steps = 0;
       while (std::fabs(axis_remainder) >= 1.0 && steps < step_cap) {
         const int sign = axis_remainder > 0.0 ? 1 : -1;
