@@ -1301,14 +1301,16 @@ int main() {
       lit.AddVoxel(domain::Vec3i{0, 0, 0}, 12, {}, domain::VoxelTypeId::Plain,
                    domain::Emissive{255, 255, 255, 15});
   Expect(lamp.has_value(), "emissive level-12 lamp is created");
-  lit.RebuildLight();
-  const domain::LightRgb seed_lamp =
-      lit.LightAt(domain::Vec3i{domain::kLightStepCells, 0, 0});
-  const domain::LightRgb near_lamp =
-      lit.LightAt(domain::Vec3i{domain::kLightStepCells * 2, 0, 0});
-  Expect(seed_lamp.r == 15 && near_lamp.r == 14 && near_lamp.g == 14 &&
-             near_lamp.b == 14,
-         "one light step away from a level-15 lamp is level 14");
+  const domain::LightRgb seed_lamp = lit.LightAt(domain::Vec3i{0, 0, 0});
+  const domain::LightRgb one_cell = lit.LightAt(domain::Vec3i{1, 0, 0});
+  const domain::LightRgb two_cells = lit.LightAt(domain::Vec3i{2, 0, 0});
+  const domain::LightRgb far_cell =
+      lit.LightAt(domain::Vec3i{domain::kMaxLightReachCells, 0, 0});
+  Expect(seed_lamp.r == domain::kMaxLightReachCells &&
+             one_cell.r == domain::kMaxLightReachCells - 1 &&
+             two_cells.r == domain::kMaxLightReachCells - 2 &&
+             far_cell.r == 0 && far_cell.g == 0 && far_cell.b == 0,
+         "full lamp loses one brightness step per cell and dies at 3840");
 
   domain::World blocked;
   blocked.AddVoxel(domain::Vec3i{0, 0, 0}, 12, {}, domain::VoxelTypeId::Plain,
@@ -1319,9 +1321,7 @@ int main() {
                        domain::VoxelTypeId::Ground);
     }
   }
-  blocked.RebuildLight();
-  const domain::LightRgb behind =
-      blocked.LightAt(domain::Vec3i{2048 + 256, 0, 0});
+  const domain::LightRgb behind = blocked.LightAt(domain::Vec3i{4096, 0, 0});
   Expect(behind.r == 0 && behind.g == 0 && behind.b == 0,
          "solid wall blocks light behind it");
 
@@ -1329,29 +1329,24 @@ int main() {
   mixed_light.AddVoxel(domain::Vec3i{0, 0, 0}, 12, {},
                        domain::VoxelTypeId::Plain,
                        domain::Emissive{255, 0, 0, 15});
-  mixed_light.AddVoxel(domain::Vec3i{domain::kLightStepCells * 2, 0, 0}, 12, {},
+  mixed_light.AddVoxel(domain::Vec3i{2, 0, 0}, 12, {},
                        domain::VoxelTypeId::Plain,
                        domain::Emissive{0, 0, 255, 15});
-  mixed_light.RebuildLight();
-  const domain::LightRgb overlap =
-      mixed_light.LightAt(domain::Vec3i{domain::kLightStepCells, 0, 0});
-  Expect(overlap.r >= 14 && overlap.b >= 14,
+  const domain::LightRgb overlap = mixed_light.LightAt(domain::Vec3i{1, 0, 0});
+  Expect(overlap.r >= domain::kMaxLightReachCells - 1 &&
+             overlap.b >= domain::kMaxLightReachCells - 1,
          "overlapping colored lights combine by channel max");
 
   domain::World moving_lamp;
   const auto lamp_mover = moving_lamp.AddVoxel(
       domain::Vec3i{0, 0, 0}, 12, {}, domain::VoxelTypeId::Plain,
       domain::Emissive{0, 255, 0, 15});
-  moving_lamp.RebuildLight();
   Expect(lamp_mover.has_value() &&
              moving_lamp.Push(*lamp_mover,
                               domain::Vec3i{domain::kGridStep, 0, 0}),
          "emissive voxel can move by one cell");
-  moving_lamp.RebuildLight();
-  const domain::LightRgb old_spot =
-      moving_lamp.LightAt(domain::Vec3i{-domain::kLightStepCells, 0, 0});
-  const domain::LightRgb new_spot = moving_lamp.LightAt(
-      domain::Vec3i{domain::kGridStep + domain::kLightStepCells, 0, 0});
+  const domain::LightRgb old_spot = moving_lamp.LightAt(domain::Vec3i{-1, 0, 0});
+  const domain::LightRgb new_spot = moving_lamp.LightAt(domain::Vec3i{2, 0, 0});
   Expect(new_spot.g >= old_spot.g, "moving a lamp keeps light on the new side");
 
   domain::World split_lamp;
@@ -1384,26 +1379,53 @@ int main() {
   Expect(!merge_lamp.Merge(1).has_value(),
          "merge refuses children with different emission");
 
+  domain::World mesh_unlit;
+  mesh_unlit.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
   domain::World mesh_lit;
   mesh_lit.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
   mesh_lit.AddVoxel(domain::Vec3i{2048, 0, 0}, 12, {},
                     domain::VoxelTypeId::Plain,
                     domain::Emissive{255, 255, 255, 15});
-  mesh_lit.RebuildLight();
   adapters::NaiveMesher light_mesher;
   const auto unlit_mesh =
+      light_mesher.Build(application::SectionId{0, 0, 0}, mesh_unlit.All());
+  const auto lit_mesh =
       light_mesher.Build(application::SectionId{0, 0, 0}, mesh_lit.All());
-  const auto lit_mesh = light_mesher.Build(
-      application::SectionId{0, 0, 0}, mesh_lit.All(), mesh_lit.LightCells());
   float unlit_max = 0;
   float lit_max = 0;
   for (const auto& vertex : unlit_mesh.vertices) {
     unlit_max = std::max(unlit_max, vertex.r + vertex.g + vertex.b);
   }
+  bool quad_varies = false;
+  for (std::size_t i = 0; i + 3 < lit_mesh.vertices.size(); i += 4) {
+    const auto& a = lit_mesh.vertices[i];
+    for (std::size_t corner = 1; corner < 4; ++corner) {
+      const auto& b = lit_mesh.vertices[i + corner];
+      quad_varies = quad_varies || a.r != b.r || a.g != b.g || a.b != b.b;
+    }
+  }
   for (const auto& vertex : lit_mesh.vertices) {
     lit_max = std::max(lit_max, vertex.r + vertex.g + vertex.b);
   }
   Expect(lit_max > unlit_max, "mesher makes a lit face brighter than ambient");
+  Expect(quad_varies, "lit face can store different colors at its corners");
+
+  domain::World floor_lamp;
+  domain::FaceProps ground_fill;
+  ground_fill.r = 20;
+  ground_fill.g = 180;
+  ground_fill.b = 20;
+  floor_lamp.AddVoxel(domain::Vec3i{0, 0, 0}, 1, ground_fill,
+                      domain::VoxelTypeId::Ground);
+  floor_lamp.AddVoxel(domain::Vec3i{512, 2048, 512}, 5, {},
+                      domain::VoxelTypeId::Plain,
+                      domain::Emissive{80, 255, 255, 12});
+  const domain::LightRgb under_lamp =
+      floor_lamp.LightAt(domain::Vec3i{560, 2048, 560});
+  const domain::LightRgb beside_lamp =
+      floor_lamp.LightAt(domain::Vec3i{700, 2048, 560});
+  Expect(under_lamp.g >= beside_lamp.g && under_lamp.b >= beside_lamp.b,
+         "floor under a visible lamp is not darker than the neighbor cell");
 
   domain::World border_light;
   border_light.AddVoxel(domain::Vec3i{65536 - 1, 0, 0}, 12, {},

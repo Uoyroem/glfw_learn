@@ -8,7 +8,6 @@ WorldSnapshot CaptureWorldSnapshot(domain::World& world,
   WorldSnapshot snapshot;
   snapshot.generation = generation;
   snapshot.voxels = world.All();
-  snapshot.lights = world.LightCells();
   snapshot.changes = world.DrainChanges();
   return snapshot;
 }

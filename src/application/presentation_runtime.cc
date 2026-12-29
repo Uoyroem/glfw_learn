@@ -56,7 +56,7 @@ void PresentationRuntime::Bootstrap(const WorldSnapshot& snapshot) {
   for (const SectionId id : dirty) {
     const std::vector<domain::Voxel> section_voxels =
         VoxelsOverlapping(snapshot.voxels, sections_.SnapshotBounds(id));
-    gpu_.Upload(id, mesher_.Build(id, section_voxels, snapshot.lights));
+    gpu_.Upload(id, mesher_.Build(id, section_voxels));
     SectionState& state = states_[id];
     state.gpu_generation = snapshot.generation;
     state.mesh_pending = false;

@@ -24,7 +24,6 @@ class World {
   bool SetEmissive(VoxelId id, Emissive emissive);
   void RebuildLight();
   LightRgb LightAt(Vec3i cell) const;
-  std::vector<LightCell> LightCells() const;
   bool SetEditGrid(int size);
   bool SetMass(VoxelId id, double mass);
   bool SetFriction(VoxelId id, double friction);
@@ -57,16 +56,33 @@ class World {
   void IndexInsert(VoxelId id, const Aabb& box);
   void IndexErase(VoxelId id, const Aabb& box);
   void CollectOverlapping(const Aabb& box, std::vector<VoxelId>& ids) const;
+  void NoteLightChange(Aabb bounds);
 
   VoxelId next_id_ = 1;
   EditGrid grid_{};
   std::unordered_map<VoxelId, Voxel> voxels_;
   std::unordered_map<std::uint64_t, std::vector<VoxelId>> buckets_;
   std::vector<WorldChange> changes_;
-  std::unordered_map<std::uint64_t, LightRgb> lights_;
-  Aabb light_bounds_{};
-  bool light_dirty_ = true;
+  Aabb light_change_bounds_{};
+  bool light_dirty_ = false;
+  bool light_change_any_ = false;
   std::unique_ptr<Impl> impl_;
 };
+
+// Samples received light at one level-12 cell from emissive voxels.
+// The field is not stored per cell: brightness falls by 1 for each cell of
+// distance, and a solid voxel on the ray blocks that lamp.
+class LightSampler {
+ public:
+  explicit LightSampler(const std::vector<Voxel>& voxels);
+
+  LightRgb At(Vec3i cell) const;
+
+ private:
+  std::vector<Voxel> voxels_;
+  std::unordered_map<std::uint64_t, std::vector<std::size_t>> buckets_;
+};
+
+LightRgb SampleLight(const std::vector<Voxel>& voxels, Vec3i cell);
 
 }  // namespace glfw_learn::domain
