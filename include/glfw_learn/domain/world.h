@@ -17,9 +17,14 @@ class World {
   World& operator=(const World&) = delete;
 
   std::optional<VoxelId> AddVoxel(Vec3i origin, int level, FaceProps fill,
-                                  VoxelTypeId type = VoxelTypeId::Plain);
+                                  VoxelTypeId type = VoxelTypeId::Plain,
+                                  Emissive emissive = {});
   bool RemoveVoxel(VoxelId id);
   bool SetFace(VoxelId id, FaceDir face, FaceProps props);
+  bool SetEmissive(VoxelId id, Emissive emissive);
+  void RebuildLight();
+  LightRgb LightAt(Vec3i cell) const;
+  std::vector<LightCell> LightCells() const;
   bool SetEditGrid(int size);
   bool SetMass(VoxelId id, double mass);
   bool SetFriction(VoxelId id, double friction);
@@ -58,6 +63,9 @@ class World {
   std::unordered_map<VoxelId, Voxel> voxels_;
   std::unordered_map<std::uint64_t, std::vector<VoxelId>> buckets_;
   std::vector<WorldChange> changes_;
+  std::unordered_map<std::uint64_t, LightRgb> lights_;
+  Aabb light_bounds_{};
+  bool light_dirty_ = true;
   std::unique_ptr<Impl> impl_;
 };
 

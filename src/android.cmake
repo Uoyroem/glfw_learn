@@ -38,6 +38,7 @@ add_custom_target(glfw_learn_android_shaders DEPENDS
 add_library(glfw_learn SHARED
   domain/world.cc
   domain/systems.cc
+  domain/light.cc
   application/usecases.cc
   application/fixed_step.cc
   application/push_machine.cc

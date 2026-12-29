@@ -87,6 +87,12 @@ class IMesher {
   virtual ~IMesher() = default;
   virtual SectionMesh Build(
       SectionId id, const std::vector<domain::Voxel>& snapshot) const = 0;
+  virtual SectionMesh Build(
+      SectionId id, const std::vector<domain::Voxel>& snapshot,
+      const std::vector<domain::LightCell>& lights) const {
+    (void)lights;
+    return Build(id, snapshot);
+  }
 };
 
 class IGpuCache {
