@@ -100,6 +100,9 @@ void RunSession(application::IWorldStore& store,
   float last_time = host.TimeSeconds();
   bool painted = false;
   int last_impact_force = 0;
+  float push_hold = 0.0f;
+  domain::VoxelId last_push_id = 0;
+  domain::PushIntent last_push_intent{};
 
   while (!host.ShouldClose()) {
     if (!host.CanDraw()) {
@@ -177,39 +180,49 @@ void RunSession(application::IWorldStore& store,
     }
     last_impact_force = input.impact_force;
     domain::PushIntent intent;
-    if (looked.has_value() &&
+    const bool pushing =
+        looked.has_value() &&
         (input.push_x != 0 || input.push_y != 0 || input.push_z != 0 ||
-         input.push_forward != 0 || input.push_strafe != 0)) {
-      const int step = domain::kGridStep;
+         input.push_forward != 0 || input.push_strafe != 0);
+    auto fill_intent = [&](domain::VoxelId id, bool sharp) {
+      intent = {};
       intent.active = true;
-      intent.id = *looked;
-      if (input.push_x != 0) {
-        intent.delta = domain::Vec3i{input.push_x * step, 0, 0};
-      } else if (input.push_y != 0) {
-        intent.delta = domain::Vec3i{0, input.push_y * step, 0};
-      } else if (input.push_z != 0) {
-        intent.delta = domain::Vec3i{0, 0, input.push_z * step};
-      } else if (input.push_forward != 0) {
-        float fx = 0;
-        float fy = 0;
-        float fz = 0;
-        camera.Forward(fx, fy, fz);
-        intent.delta = HorizontalGridStep(fx, fz, step);
-        if (input.push_forward < 0) {
-          intent.delta =
-              domain::Vec3i{-intent.delta.x, -intent.delta.y, -intent.delta.z};
-        }
-      } else if (input.push_strafe != 0) {
-        float rx = 0;
-        float ry = 0;
-        float rz = 0;
-        camera.Right(rx, ry, rz);
-        intent.delta = HorizontalGridStep(rx, rz, step);
-        if (input.push_strafe < 0) {
-          intent.delta =
-              domain::Vec3i{-intent.delta.x, -intent.delta.y, -intent.delta.z};
-        }
-      }
+      intent.sharp = sharp;
+      intent.id = id;
+      float fx = 0;
+      float fy = 0;
+      float fz = 0;
+      float rx = 0;
+      float ry = 0;
+      float rz = 0;
+      camera.Forward(fx, fy, fz);
+      camera.Right(rx, ry, rz);
+      float look_x = 0;
+      float look_z = 0;
+      float right_x = 0;
+      float right_z = 0;
+      HorizontalLookDir(fx, fz, look_x, look_z);
+      HorizontalLookDir(rx, rz, right_x, right_z);
+      const float forward =
+          static_cast<float>(-input.push_z + input.push_forward);
+      const float strafe = static_cast<float>(input.push_x + input.push_strafe);
+      intent.dir_x = look_x * forward + right_x * strafe;
+      intent.dir_z = look_z * forward + right_z * strafe;
+      intent.dir_y = static_cast<double>(input.push_y);
+    };
+    if (pushing) {
+      fill_intent(*looked, false);
+      push_hold += delta_time;
+      last_push_id = *looked;
+      last_push_intent = intent;
+    } else if (push_hold > 0.0f && push_hold < domain::kSharpPushSeconds &&
+               last_push_id != 0) {
+      intent = last_push_intent;
+      intent.active = true;
+      intent.sharp = true;
+      push_hold = 0.0f;
+    } else {
+      push_hold = 0.0f;
     }
     physics.Execute(delta_time, intent);
 

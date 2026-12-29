@@ -51,6 +51,32 @@ int PushStepCap(int extent) {
   return std::max(1, std::min(kMaxPushStepsPerFrame, extent / 16));
 }
 
+double HorizLength(double x, double z) { return std::sqrt(x * x + z * z); }
+
+void Approach(double& value, double target, double max_delta) {
+  const double delta = target - value;
+  if (std::fabs(delta) <= max_delta) {
+    value = target;
+    return;
+  }
+  value += delta > 0.0 ? max_delta : -max_delta;
+}
+
+bool FacesTouch(const Voxel& a, const Voxel& b, int axis) {
+  const Aabb aa = a.Bounds();
+  const Aabb bb = b.Bounds();
+  const bool y_overlap = aa.min.y < bb.max.y && aa.max.y > bb.min.y;
+  if (!y_overlap) {
+    return false;
+  }
+  if (axis == 0) {
+    const bool z_overlap = aa.min.z < bb.max.z && aa.max.z > bb.min.z;
+    return z_overlap && (aa.max.x == bb.min.x || bb.max.x == aa.min.x);
+  }
+  const bool x_overlap = aa.min.x < bb.max.x && aa.max.x > bb.min.x;
+  return x_overlap && (aa.max.z == bb.min.z || bb.max.z == aa.min.z);
+}
+
 }  // namespace
 
 int World::StepPhysics(double dt, PushIntent push) {
@@ -63,21 +89,64 @@ int World::StepPhysics(double dt, PushIntent push) {
     return found == impl_->entities.end() ? entt::null : found->second;
   };
 
-  if (push.active && IsGridStep(push.delta) && Find(push.id) != nullptr &&
-      !IsStatic(push.id)) {
+  auto friction_of = [this, &entity_of](VoxelId id) -> Friction {
+    const entt::entity entity = entity_of(id);
+    if (entity != entt::null) {
+      if (const Friction* friction =
+              impl_->registry.try_get<Friction>(entity)) {
+        return *friction;
+      }
+    }
+    return Friction{kGroundFriction, kGroundKineticFriction};
+  };
+
+  auto mass_of = [this, &entity_of](VoxelId id) -> double {
+    const entt::entity entity = entity_of(id);
+    if (entity != entt::null) {
+      if (const Mass* mass = impl_->registry.try_get<Mass>(entity)) {
+        return std::max(mass->value, 1.0e-9);
+      }
+    }
+    return 1.0;
+  };
+
+  double dir_x = push.dir_x;
+  double dir_y = push.dir_y;
+  double dir_z = push.dir_z;
+  if (push.active && HorizLength(dir_x, dir_z) < 1.0e-9 &&
+      std::fabs(dir_y) < 1.0e-9 && IsGridStep(push.delta)) {
+    dir_x = static_cast<double>(push.delta.x);
+    dir_y = static_cast<double>(push.delta.y);
+    dir_z = static_cast<double>(push.delta.z);
+  }
+  const double horiz = HorizLength(dir_x, dir_z);
+  if (horiz > 1.0e-9) {
+    dir_x /= horiz;
+    dir_z /= horiz;
+  }
+
+  if (push.active && Find(push.id) != nullptr && !IsStatic(push.id) &&
+      (horiz > 1.0e-9 || std::fabs(dir_y) > 1.0e-9)) {
     const entt::entity entity = entity_of(push.id);
     if (entity != entt::null &&
         impl_->registry.all_of<Velocity, Density>(entity)) {
       const double density =
           std::max(impl_->registry.get<Density>(entity).value, 1.0e-9);
-      const double accel = kPushAccel / density;
       Velocity& velocity = impl_->registry.get<Velocity>(entity);
-      if (push.delta.x != 0) {
-        velocity.x += (push.delta.x > 0 ? accel : -accel) * dt;
-      } else if (push.delta.y != 0) {
-        velocity.y += (push.delta.y > 0 ? accel : -accel) * dt;
-      } else if (push.delta.z != 0) {
-        velocity.z += (push.delta.z > 0 ? accel : -accel) * dt;
+      if (push.sharp) {
+        const double impulse = (kSharpPushAccel / density) * kSharpPushSeconds;
+        velocity.x += dir_x * impulse;
+        velocity.z += dir_z * impulse;
+        velocity.y += (dir_y > 0.0 ? 1.0 : dir_y < 0.0 ? -1.0 : 0.0) * impulse;
+      } else {
+        const double accel = kPushAccel / density;
+        const double lift = kLiftAccel / density;
+        velocity.x += dir_x * accel * dt;
+        velocity.z += dir_z * accel * dt;
+        velocity.y += (dir_y > 0.0   ? 1.0
+                       : dir_y < 0.0 ? -1.0
+                                     : 0.0) *
+                      lift * dt;
       }
     }
   }
@@ -99,15 +168,14 @@ int World::StepPhysics(double dt, PushIntent push) {
     impl_->registry.get<Velocity>(entity).y -= kGravity * dt;
   }
 
-  auto support_friction = [this](const Voxel& voxel) -> double {
-    double friction = 0.0;
-    bool supported = voxel.Bounds().min.y == 0;
-    if (supported) {
-      friction = kGroundFriction;
+  auto find_support = [this](const Voxel& voxel) -> VoxelId {
+    if (voxel.Bounds().min.y == 0) {
+      return 0;
     }
     Aabb layer = voxel.Bounds();
     layer.max.y = layer.min.y;
     layer.min.y -= kGridStep;
+    VoxelId best = 0;
     if (layer.min.y < layer.max.y) {
       std::vector<VoxelId> candidates;
       CollectOverlapping(layer, candidates);
@@ -115,38 +183,222 @@ int World::StepPhysics(double dt, PushIntent push) {
         if (other_id == voxel.id) {
           continue;
         }
-        const Voxel& other = voxels_.at(other_id);
-        if (!Overlaps(layer, other.Bounds())) {
-          continue;
-        }
-        supported = true;
-        const auto entity = impl_->entities.find(other_id);
-        if (entity != impl_->entities.end()) {
-          if (const Friction* other_friction =
-                  impl_->registry.try_get<Friction>(entity->second)) {
-            friction = std::max(friction, other_friction->value);
-          }
+        if (Overlaps(layer, voxels_.at(other_id).Bounds())) {
+          best = other_id;
+          break;
         }
       }
     }
-    return supported ? friction : -1.0;
+    return best;
   };
 
-  for (const VoxelId id : dynamic_ids) {
+  auto supported = [&](const Voxel& voxel) {
+    return voxel.Bounds().min.y == 0 || find_support(voxel) != 0;
+  };
+
+  std::vector<VoxelId> by_height = dynamic_ids;
+  std::sort(by_height.begin(), by_height.end(), [this](VoxelId a, VoxelId b) {
+    const Voxel* va = Find(a);
+    const Voxel* vb = Find(b);
+    if (va == nullptr || vb == nullptr) {
+      return a < b;
+    }
+    if (va->origin.y != vb->origin.y) {
+      return va->origin.y < vb->origin.y;
+    }
+    return a < b;
+  });
+
+  for (const VoxelId id : by_height) {
     const Voxel* voxel = Find(id);
     const entt::entity entity = entity_of(id);
     if (voxel == nullptr || entity == entt::null ||
         !impl_->registry.all_of<Velocity, Friction, StepRemainder>(entity)) {
       continue;
     }
-    const double support = support_friction(*voxel);
     Velocity& velocity = impl_->registry.get<Velocity>(entity);
-    if (support >= 0.0) {
-      const double damp = std::max(
-          0.0,
-          1.0 - (impl_->registry.get<Friction>(entity).value + support) * dt);
-      velocity.x *= damp;
-      velocity.z *= damp;
+    StepRemainder& remainder = impl_->registry.get<StepRemainder>(entity);
+    const VoxelId support_id = find_support(*voxel);
+    const bool on_ground = voxel->Bounds().min.y == 0;
+    if (!on_ground && support_id == 0) {
+      continue;
+    }
+
+    if (support_id == 0 || IsStatic(support_id)) {
+      if (push.active && push.id == id) {
+        continue;
+      }
+      const Friction self = friction_of(id);
+      const Friction support_mu =
+          support_id == 0 ? Friction{kGroundFriction, kGroundKineticFriction}
+                          : friction_of(support_id);
+      const double mu_k = std::min(self.kinetic, support_mu.kinetic);
+      Approach(velocity.x, 0.0, mu_k * kGravity * dt);
+      Approach(velocity.z, 0.0, mu_k * kGravity * dt);
+      continue;
+    }
+
+    const entt::entity support_entity = entity_of(support_id);
+    if (support_entity == entt::null ||
+        !impl_->registry.all_of<Velocity, PrevHoriz, StepRemainder>(
+            support_entity)) {
+      continue;
+    }
+    const Velocity& support_velocity =
+        impl_->registry.get<Velocity>(support_entity);
+    const PrevHoriz& prev = impl_->registry.get<PrevHoriz>(support_entity);
+    const double ax = (support_velocity.x - prev.x) / dt;
+    const double az = (support_velocity.z - prev.z) / dt;
+    const double support_accel = HorizLength(ax, az);
+    const double mu_s =
+        std::min(friction_of(id).value, friction_of(support_id).value);
+    const double mu_k =
+        std::min(friction_of(id).kinetic, friction_of(support_id).kinetic);
+    const double relative = HorizLength(velocity.x - support_velocity.x,
+                                        velocity.z - support_velocity.z);
+    const double stick_speed = CellsFromMeters(0.05);
+    if (support_accel <= mu_s * kGravity && relative <= stick_speed) {
+      velocity.x = support_velocity.x;
+      velocity.z = support_velocity.z;
+      remainder.x = impl_->registry.get<StepRemainder>(support_entity).x;
+      remainder.z = impl_->registry.get<StepRemainder>(support_entity).z;
+    } else {
+      const double max_delta = mu_k * kGravity * dt;
+      Approach(velocity.x, support_velocity.x, max_delta);
+      Approach(velocity.z, support_velocity.z, max_delta);
+    }
+  }
+
+  auto touching_neighbor = [this](const Voxel& voxel, int axis,
+                                  int sign) -> VoxelId {
+    Aabb side = voxel.Bounds();
+    if (axis == 0) {
+      if (sign > 0) {
+        side.min.x = side.max.x;
+        side.max.x += kGridStep;
+      } else {
+        side.max.x = side.min.x;
+        side.min.x -= kGridStep;
+      }
+    } else if (sign > 0) {
+      side.min.z = side.max.z;
+      side.max.z += kGridStep;
+    } else {
+      side.max.z = side.min.z;
+      side.min.z -= kGridStep;
+    }
+    std::vector<VoxelId> candidates;
+    CollectOverlapping(side, candidates);
+    for (const VoxelId other_id : candidates) {
+      if (other_id == voxel.id) {
+        continue;
+      }
+      if (FacesTouch(voxel, voxels_.at(other_id), axis)) {
+        return other_id;
+      }
+    }
+    return 0;
+  };
+
+  auto remember_press = [this](VoxelId a, VoxelId b) {
+    if (a == 0 || b == 0 || a == b) {
+      return;
+    }
+    for (const SidePress& press : impl_->presses) {
+      if ((press.a == a && press.b == b) || (press.a == b && press.b == a)) {
+        return;
+      }
+    }
+    impl_->presses.push_back(SidePress{a, b});
+  };
+
+  if (push.active && horiz > 1.0e-9 && Find(push.id) != nullptr) {
+    const Voxel& pusher = *Find(push.id);
+    const int axis = std::fabs(dir_x) >= std::fabs(dir_z) ? 0 : 1;
+    const int sign =
+        axis == 0 ? (dir_x >= 0.0 ? 1 : -1) : (dir_z >= 0.0 ? 1 : -1);
+    remember_press(push.id, touching_neighbor(pusher, axis, sign));
+  }
+
+  for (const auto& [id, voxel] : voxels_) {
+    for (const int axis : {0, 1}) {
+      const VoxelId left = touching_neighbor(voxel, axis, -1);
+      const VoxelId right = touching_neighbor(voxel, axis, 1);
+      if (left != 0 && right != 0) {
+        remember_press(id, left);
+        remember_press(id, right);
+      }
+    }
+  }
+
+  impl_->presses.erase(
+      std::remove_if(impl_->presses.begin(), impl_->presses.end(),
+                     [this](const SidePress& press) {
+                       const Voxel* a = Find(press.a);
+                       const Voxel* b = Find(press.b);
+                       if (a == nullptr || b == nullptr) {
+                         return true;
+                       }
+                       return !FacesTouch(*a, *b, 0) && !FacesTouch(*a, *b, 1);
+                     }),
+      impl_->presses.end());
+
+  for (const VoxelId id : dynamic_ids) {
+    const Voxel* voxel = Find(id);
+    const entt::entity entity = entity_of(id);
+    if (voxel == nullptr || entity == entt::null ||
+        !impl_->registry.all_of<Velocity>(entity)) {
+      continue;
+    }
+    double friction_force = 0.0;
+    double carrier_vy = 0.0;
+    int carriers = 0;
+    std::vector<VoxelId> lifters;
+    for (const SidePress& press : impl_->presses) {
+      VoxelId other = 0;
+      if (press.a == id) {
+        other = press.b;
+      } else if (press.b == id) {
+        other = press.a;
+      } else {
+        continue;
+      }
+      const entt::entity other_entity = entity_of(other);
+      if (other_entity == entt::null ||
+          !impl_->registry.all_of<Velocity>(other_entity)) {
+        continue;
+      }
+      const double mu =
+          std::min(friction_of(id).value, friction_of(other).value);
+      friction_force += mu * mass_of(other) * kClampAccel;
+      const double other_vy = impl_->registry.get<Velocity>(other_entity).y;
+      if (other_vy > 0.0) {
+        carrier_vy += other_vy;
+        ++carriers;
+        lifters.push_back(other);
+      }
+    }
+    if (lifters.empty()) {
+      continue;
+    }
+    Velocity& velocity = impl_->registry.get<Velocity>(entity);
+    const double weight = mass_of(id) * kGravity;
+    if (friction_force >= weight) {
+      velocity.y = carrier_vy / static_cast<double>(carriers);
+      const double reaction =
+          (friction_force / static_cast<double>(lifters.size())) /
+          std::max(mass_of(lifters.front()), 1.0e-9);
+      for (const VoxelId lifter : lifters) {
+        const entt::entity lifter_entity = entity_of(lifter);
+        if (lifter_entity != entt::null &&
+            impl_->registry.all_of<Velocity>(lifter_entity) &&
+            !IsStatic(lifter)) {
+          impl_->registry.get<Velocity>(lifter_entity).y -=
+              std::min(reaction * dt, std::max(0.0, velocity.y) * 0.25);
+        }
+      }
+    } else {
+      velocity.y += (friction_force / mass_of(id)) * dt;
     }
   }
 
@@ -172,17 +424,7 @@ int World::StepPhysics(double dt, PushIntent push) {
   for (const Axis axis : axes) {
     std::vector<VoxelId> order = dynamic_ids;
     if (axis == Axis::Y) {
-      std::sort(order.begin(), order.end(), [this](VoxelId a, VoxelId b) {
-        const Voxel* va = Find(a);
-        const Voxel* vb = Find(b);
-        if (va == nullptr || vb == nullptr) {
-          return a < b;
-        }
-        if (va->origin.y != vb->origin.y) {
-          return va->origin.y < vb->origin.y;
-        }
-        return a < b;
-      });
+      order = by_height;
     }
     std::unordered_set<VoxelId> carried;
     for (const VoxelId id : order) {
@@ -201,7 +443,7 @@ int World::StepPhysics(double dt, PushIntent push) {
       double& axis_remainder = AxisValue(remainder, axis);
       if (axis == Axis::Y && axis_velocity <= 0.0) {
         const Voxel* current = Find(id);
-        if (current != nullptr && support_friction(*current) >= 0.0) {
+        if (current != nullptr && supported(*current)) {
           axis_velocity = 0.0;
           axis_remainder = 0.0;
           continue;
@@ -241,6 +483,18 @@ int World::StepPhysics(double dt, PushIntent push) {
         }
       }
     }
+  }
+
+  for (const VoxelId id : dynamic_ids) {
+    const entt::entity entity = entity_of(id);
+    if (entity == entt::null ||
+        !impl_->registry.all_of<Velocity, PrevHoriz>(entity)) {
+      continue;
+    }
+    const Velocity& velocity = impl_->registry.get<Velocity>(entity);
+    PrevHoriz& prev = impl_->registry.get<PrevHoriz>(entity);
+    prev.x = velocity.x;
+    prev.z = velocity.z;
   }
 
   return moved;

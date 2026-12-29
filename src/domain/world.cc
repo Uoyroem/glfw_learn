@@ -169,6 +169,7 @@ bool World::SetFriction(VoxelId id, double friction) {
     return false;
   }
   impl_->registry.get<Friction>(entity->second).value = friction;
+  impl_->registry.get<Friction>(entity->second).kinetic = friction;
   return true;
 }
 
@@ -294,6 +295,8 @@ std::optional<std::vector<VoxelId>> World::Split(VoxelId id) {
     if (impl_->registry.all_of<Friction>(entity->second)) {
       impl_->registry.get<Friction>(entity->second).value =
           parent_body->friction;
+      impl_->registry.get<Friction>(entity->second).kinetic =
+          parent_body->kinetic_friction;
     }
     if (impl_->registry.all_of<Velocity>(entity->second)) {
       Velocity& velocity = impl_->registry.get<Velocity>(entity->second);
@@ -418,6 +421,8 @@ std::optional<VoxelId> World::Merge(VoxelId id) {
     if (impl_->registry.all_of<Friction>(entity->second)) {
       impl_->registry.get<Friction>(entity->second).value =
           sample_body.friction;
+      impl_->registry.get<Friction>(entity->second).kinetic =
+          sample_body.kinetic_friction;
     }
     if (impl_->registry.all_of<Velocity>(entity->second)) {
       Velocity& velocity = impl_->registry.get<Velocity>(entity->second);
@@ -573,6 +578,7 @@ std::optional<BodyState> World::BodyOf(VoxelId id) const {
   if (const Friction* friction =
           impl_->registry.try_get<Friction>(entity->second)) {
     body.friction = friction->value;
+    body.kinetic_friction = friction->kinetic;
   }
   if (const Velocity* velocity =
           impl_->registry.try_get<Velocity>(entity->second)) {
@@ -604,7 +610,8 @@ void World::BindBody(VoxelId id, VoxelTypeId type, int extent) {
 
   if (type == VoxelTypeId::Ground) {
     impl_->registry.emplace<Static>(entity);
-    impl_->registry.emplace<Friction>(entity, Friction{kGroundFriction});
+    impl_->registry.emplace<Friction>(
+        entity, Friction{kGroundFriction, kGroundKineticFriction});
     return;
   }
 
@@ -612,12 +619,15 @@ void World::BindBody(VoxelId id, VoxelTypeId type, int extent) {
       type == VoxelTypeId::Crate ? kCrateDensity : kPlainDensity;
   const double friction =
       type == VoxelTypeId::Crate ? kCrateFriction : kPlainFriction;
+  const double kinetic = type == VoxelTypeId::Crate ? kCrateKineticFriction
+                                                    : kPlainKineticFriction;
   impl_->registry.emplace<Splittable>(entity);
   impl_->registry.emplace<Density>(entity, Density{density});
   impl_->registry.emplace<Mass>(entity, Mass{MassFromDensity(density, extent)});
   impl_->registry.emplace<Velocity>(entity);
-  impl_->registry.emplace<Friction>(entity, Friction{friction});
+  impl_->registry.emplace<Friction>(entity, Friction{friction, kinetic});
   impl_->registry.emplace<StepRemainder>(entity);
+  impl_->registry.emplace<PrevHoriz>(entity);
 }
 
 void World::UnbindBody(VoxelId id) {

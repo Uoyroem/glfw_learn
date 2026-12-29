@@ -2,14 +2,21 @@
 
 #include <entt/entity/registry.hpp>
 #include <unordered_map>
+#include <vector>
 
 #include "glfw_learn/domain/world.h"
 
 namespace glfw_learn::domain {
 
+struct SidePress {
+  VoxelId a = 0;
+  VoxelId b = 0;
+};
+
 struct World::Impl {
   entt::registry registry;
   std::unordered_map<VoxelId, entt::entity> entities;
+  std::vector<SidePress> presses;
 };
 
 struct VoxelBody {
@@ -36,6 +43,12 @@ struct Velocity {
 
 struct Friction {
   double value = kPlainFriction;
+  double kinetic = kPlainKineticFriction;
+};
+
+struct PrevHoriz {
+  double x = 0;
+  double z = 0;
 };
 
 struct StepRemainder {
