@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace glfw_learn::domain {
@@ -24,39 +25,48 @@ int FloorDiv(int value, int divisor) {
   return -(((-value) + divisor - 1) / divisor);
 }
 
-LightRgb MaxLight(LightRgb a, LightRgb b) {
-  return LightRgb{std::max(a.r, b.r), std::max(a.g, b.g), std::max(a.b, b.b)};
+std::uint16_t Quantize(double value) {
+  const double clamped = std::max(0.0, std::min(1.0, value));
+  return static_cast<std::uint16_t>(std::lround(clamped * kLightMax));
+}
+
+LightRgb AddLight(LightRgb a, LightRgb b) {
+  const auto add = [](std::uint16_t left, std::uint16_t right) {
+    return static_cast<std::uint16_t>(
+        std::min<int>(kLightMax, static_cast<int>(left) + right));
+  };
+  return LightRgb{add(a.r, b.r), add(a.g, b.g), add(a.b, b.b)};
 }
 
 bool EmptyLight(LightRgb light) {
   return light.r == 0 && light.g == 0 && light.b == 0;
 }
 
-int MaxChannel(LightRgb light) {
-  return std::max(light.r, std::max(light.g, light.b));
+LightRgb ColorLight(std::uint8_t r, std::uint8_t g, std::uint8_t b,
+                    double intensity) {
+  return LightRgb{Quantize(intensity * (static_cast<double>(r) / 255.0)),
+                  Quantize(intensity * (static_cast<double>(g) / 255.0)),
+                  Quantize(intensity * (static_cast<double>(b) / 255.0))};
+}
+
+double LampStrength(Emissive emissive) {
+  const int level = std::min<int>(emissive.level, kMaxLightLevel);
+  if (level <= 0) {
+    return 0.0;
+  }
+  return kLampIntensity * (static_cast<double>(level) / kMaxLightLevel);
 }
 
 LightRgb SeedLight(Emissive emissive) {
-  const int level = std::min<int>(emissive.level, kMaxLightLevel);
-  if (level <= 0) {
-    return {};
-  }
-  const auto channel = [level](std::uint8_t value) {
-    return static_cast<std::uint16_t>(
-        (static_cast<int>(value) * level * kMaxLightReachCells) /
-        (255 * kMaxLightLevel));
-  };
-  return LightRgb{channel(emissive.r), channel(emissive.g), channel(emissive.b)};
+  return ColorLight(emissive.r, emissive.g, emissive.b, LampStrength(emissive));
 }
 
-LightRgb Decay(LightRgb seed, int distance) {
-  const auto channel = [distance](std::uint16_t value) {
-    if (value <= distance) {
-      return static_cast<std::uint16_t>(0);
-    }
-    return static_cast<std::uint16_t>(value - distance);
-  };
-  return LightRgb{channel(seed.r), channel(seed.g), channel(seed.b)};
+double LampFalloff(double distance_m, double intensity) {
+  if (distance_m >= kLampCutoffMeters) {
+    return 0.0;
+  }
+  const double radius = std::max(distance_m, kLampMinMeters);
+  return std::min(1.0, intensity / (radius * radius));
 }
 
 int AxisDistance(int point, int min, int max_exclusive) {
@@ -140,8 +150,15 @@ bool SegmentHitsBox(Vec3i from, Vec3i to, const Aabb& box) {
       return false;
     }
   }
-  // Ignore a hit that only touches the start or the end cell.
   return t1 > 0.001 && t0 < 0.999;
+}
+
+void SunDirection(double& x, double& y, double& z) {
+  const double length =
+      std::sqrt(kSunDirX * kSunDirX + kSunDirY * kSunDirY + kSunDirZ * kSunDirZ);
+  x = kSunDirX / length;
+  y = kSunDirY / length;
+  z = kSunDirZ / length;
 }
 
 }  // namespace
@@ -194,6 +211,61 @@ LightRgb LightSampler::At(Vec3i cell) const {
   return received;
 }
 
+bool LightSampler::Occluded(Vec3i from, Vec3i to, VoxelId ignore_a,
+                            VoxelId ignore_b) const {
+  const int dx = to.x - from.x;
+  const int dy = to.y - from.y;
+  const int dz = to.z - from.z;
+  const int steps =
+      std::max(1, std::max(std::abs(dx), std::max(std::abs(dy), std::abs(dz))));
+  std::unordered_set<std::size_t> seen;
+  int last_x = FloorDiv(from.x, kOverlapCell) - 1;
+  int last_y = 0;
+  int last_z = 0;
+  for (int step = 0; step <= steps; ++step) {
+    const double t = static_cast<double>(step) / static_cast<double>(steps);
+    const int cell_x =
+        from.x + static_cast<int>(std::lround(static_cast<double>(dx) * t));
+    const int cell_y =
+        from.y + static_cast<int>(std::lround(static_cast<double>(dy) * t));
+    const int cell_z =
+        from.z + static_cast<int>(std::lround(static_cast<double>(dz) * t));
+    const int hash_x = FloorDiv(cell_x, kOverlapCell);
+    const int hash_y = FloorDiv(cell_y, kOverlapCell);
+    const int hash_z = FloorDiv(cell_z, kOverlapCell);
+    if (step > 0 && hash_x == last_x && hash_y == last_y && hash_z == last_z) {
+      continue;
+    }
+    last_x = hash_x;
+    last_y = hash_y;
+    last_z = hash_z;
+    for (int oz = -1; oz <= 1; ++oz) {
+      for (int oy = -1; oy <= 1; ++oy) {
+        for (int ox = -1; ox <= 1; ++ox) {
+          const auto bucket =
+              buckets_.find(CellKey(hash_x + ox, hash_y + oy, hash_z + oz));
+          if (bucket == buckets_.end()) {
+            continue;
+          }
+          for (const std::size_t index : bucket->second) {
+            if (!seen.insert(index).second) {
+              continue;
+            }
+            const Voxel& other = voxels_[index];
+            if (other.id == ignore_a || other.id == ignore_b) {
+              continue;
+            }
+            if (SegmentHitsBox(from, to, other.Bounds())) {
+              return true;
+            }
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+
 LightRgb LightSampler::Compute(Vec3i cell) const {
   LightRgb received{};
   const Voxel* occupant = OccupantAt(cell);
@@ -203,62 +275,45 @@ LightRgb LightSampler::Compute(Vec3i cell) const {
 
   for (const std::size_t lamp_index : lamps_) {
     const Voxel& lamp = voxels_[lamp_index];
-    const LightRgb seed = SeedLight(lamp.emissive);
-    if (EmptyLight(seed)) {
+    const double intensity = LampStrength(lamp.emissive);
+    if (intensity <= 0.0) {
       continue;
     }
     if (occupant != nullptr && occupant->id == lamp.id) {
       continue;
     }
     const Aabb lamp_box = lamp.Bounds();
-    const int distance = DistanceToBox(cell, lamp_box);
-    if (distance <= 0 || distance >= MaxChannel(seed)) {
-      if (distance <= 0) {
-        received = MaxLight(received, seed);
+    const int distance_cells = DistanceToBox(cell, lamp_box);
+    const double distance_m =
+        MetersFromCells(static_cast<double>(distance_cells));
+    const double falloff = LampFalloff(distance_m, intensity);
+    if (falloff <= 0.0) {
+      if (distance_cells <= 0) {
+        received = AddLight(received, SeedLight(lamp.emissive));
       }
       continue;
     }
 
     const Vec3i from = ClosestCell(lamp_box, cell);
-    const Aabb ray_box = SegmentBounds(from, cell);
-    const int min_x = FloorDiv(ray_box.min.x, kOverlapCell);
-    const int min_y = FloorDiv(ray_box.min.y, kOverlapCell);
-    const int min_z = FloorDiv(ray_box.min.z, kOverlapCell);
-    const int max_x = FloorDiv(ray_box.max.x - 1, kOverlapCell);
-    const int max_y = FloorDiv(ray_box.max.y - 1, kOverlapCell);
-    const int max_z = FloorDiv(ray_box.max.z - 1, kOverlapCell);
-    bool blocked = false;
-    std::vector<std::size_t> seen;
-    for (int z = min_z; z <= max_z && !blocked; ++z) {
-      for (int y = min_y; y <= max_y && !blocked; ++y) {
-        for (int x = min_x; x <= max_x && !blocked; ++x) {
-          const auto bucket = buckets_.find(CellKey(x, y, z));
-          if (bucket == buckets_.end()) {
-            continue;
-          }
-          for (const std::size_t index : bucket->second) {
-            if (std::find(seen.begin(), seen.end(), index) != seen.end()) {
-              continue;
-            }
-            seen.push_back(index);
-            const Voxel& other = voxels_[index];
-            if (other.id == lamp.id) {
-              continue;
-            }
-            if (occupant != nullptr && other.id == occupant->id) {
-              continue;
-            }
-            if (SegmentHitsBox(from, cell, other.Bounds())) {
-              blocked = true;
-              break;
-            }
-          }
-        }
-      }
+    if (!Occluded(from, cell, lamp.id,
+                  occupant == nullptr ? 0 : occupant->id)) {
+      received = AddLight(
+          received, ColorLight(lamp.emissive.r, lamp.emissive.g,
+                               lamp.emissive.b, falloff));
     }
-    if (!blocked) {
-      received = MaxLight(received, Decay(seed, distance));
-    }
+  }
+
+  double sun_x = 0;
+  double sun_y = 0;
+  double sun_z = 0;
+  SunDirection(sun_x, sun_y, sun_z);
+  const int reach = CellsFromMetersRounded(kSunRayMeters);
+  const Vec3i sun_end{
+      cell.x + static_cast<int>(std::lround(sun_x * reach)),
+      cell.y + static_cast<int>(std::lround(sun_y * reach)),
+      cell.z + static_cast<int>(std::lround(sun_z * reach))};
+  if (!Occluded(cell, sun_end, occupant == nullptr ? 0 : occupant->id, 0)) {
+    received = AddLight(received, ColorLight(255, 255, 255, kSunIrradiance));
   }
   return received;
 }

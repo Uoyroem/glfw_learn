@@ -1,13 +1,18 @@
 # Grid and light
 
-- Grid resolution is `kGridResolution`, currently 4096. Move step `kGridStep` is 1 unit of that grid, so movement looks smooth.
-- Level 1 is 0.5 m, so 1 m = 4096 cells. Positions stay in cells. Physical constants are given in meters.
-- `AddVoxel` takes a level. Level 1 gives size 2, level 2 gives size 4, level 3 gives size 8.
-- A larger size is a smaller voxel: extent is `kGridResolution / size`. Size 4 is half the extent of size 2.
-- `kMaxVoxelSize` is currently 4096 and matches the grid resolution. Raise it, for example to 8192, only through this constant.
+- Grid resolution is `kGridResolution`, currently 64. There are six levels, size 2 through 64. Move step `kGridStep` is 1 cell.
+- Level 1 is 0.5 m, so 1 m = 64 cells now. That cell count follows the grid. A later 6→7 step doubles stored cell origins and raises the grid to 128.
+- Positions stay in cells. Section, hash, light, camera, and physical constants convert from meters through `kCellsPerMeter`.
+- `AddVoxel` takes a level. Level 1 gives size 2, level 2 gives size 4, level 6 gives size 64.
+- A larger size is a smaller voxel: extent is `kGridResolution / size`. Size 4 is half the extent of size 2. The finest voxel is 1 cell.
+- `kMaxVoxelSize` is currently 64 and matches the grid resolution. Raise it only through this constant.
 - Placement requires the origin to be aligned to the voxel extent. Movement is a grid step.
-- An adapter section is scaled with the grid. It is not the voxel size.
+- An adapter section is 4 m, 256 cells on the current grid. It is not the voxel size.
+- The overlap hash cell is 0.125 m, 8 cells on the current grid.
 - Mesh and face culling work in units of this grid. A neighbor covers only its own rectangle on a face, even if the voxel has already moved by a step and is no longer aligned to its own extent.
-- Light lives on the level-12 grid. One brightness step is `kLightStepCells`, currently 1 cell. Range `kMaxLightReachCells` is 3840, about 1 m. Maximum `kMaxLightLevel` is 15. Ambient `kAmbientLight` is 4.
-- An emissive block stores `Emissive` on the voxel, not on a face. The field is not stored in every cell: `SampleLight` computes brightness at the query point, and one cell of distance removes one brightness step. A foreign solid voxel on the ray occludes the lamp. A world change writes `LightUpdated` and rebuilds sections inside the light radius.
+- Occupancy stays exact to the cell. There is no interpolation. The picture shows the last integer occupancy. If presentation lags, it jumps to that last integer state and does not queue poses.
+- Light uses one shared occlusion ray for lamps and the sun. Flood fill is not used.
+- A lamp uses inverse-square falloff. Distance is in meters, cutoff is 4 m, minimum distance is 0.25 m. Intensity is half of max at 1 m. Ambient is 0.05 of that intensity. The lamp is dark at the cutoff.
+- The sun is directional with constant irradiance.
+- `SampleLight` computes received light at the query cell. A foreign solid voxel on the ray occludes the source. A world change writes `LightUpdated` and rebuilds sections inside the lamp cutoff.
 - The mesher samples light at the corners of a visible face and colors each vertex separately. If the corners differ, the face is split, but no deeper than 16×16 samples. One quad stays when the corner light is the same.

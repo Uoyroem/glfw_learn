@@ -130,25 +130,20 @@ int World::StepPhysics(double dt, PushIntent push) {
   if (push.active && Find(push.id) != nullptr && !IsStatic(push.id) &&
       (horiz > 1.0e-9 || std::fabs(dir_y) > 1.0e-9)) {
     const entt::entity entity = entity_of(push.id);
-    if (entity != entt::null &&
-        impl_->registry.all_of<Velocity, Density>(entity)) {
-      const double density =
-          std::max(impl_->registry.get<Density>(entity).value, 1.0e-9);
+    if (entity != entt::null && impl_->registry.all_of<Velocity>(entity)) {
       Velocity& velocity = impl_->registry.get<Velocity>(entity);
       if (push.sharp) {
-        const double impulse = (kSharpPushAccel / density) * kSharpPushSeconds;
+        const double impulse = kSharpPushAccel * kSharpPushSeconds;
         velocity.x += dir_x * impulse;
         velocity.z += dir_z * impulse;
         velocity.y += (dir_y > 0.0 ? 1.0 : dir_y < 0.0 ? -1.0 : 0.0) * impulse;
       } else {
-        const double accel = kPushAccel / density;
-        const double lift = kLiftAccel / density;
-        velocity.x += dir_x * accel * dt;
-        velocity.z += dir_z * accel * dt;
+        velocity.x += dir_x * kPushAccel * dt;
+        velocity.z += dir_z * kPushAccel * dt;
         velocity.y += (dir_y > 0.0   ? 1.0
                        : dir_y < 0.0 ? -1.0
                                      : 0.0) *
-                      lift * dt;
+                      kLiftAccel * dt;
       }
     }
   }
@@ -210,6 +205,18 @@ int World::StepPhysics(double dt, PushIntent push) {
     return voxel.Bounds().min.y == 0 || find_support(voxel) != 0;
   };
 
+  std::unordered_set<VoxelId> driven;
+  if (push.active && Find(push.id) != nullptr) {
+    VoxelId current = push.id;
+    while (current != 0 && driven.insert(current).second) {
+      const Voxel* voxel = Find(current);
+      if (voxel == nullptr) {
+        break;
+      }
+      current = find_support(*voxel);
+    }
+  }
+
   std::vector<VoxelId> by_height = dynamic_ids;
   std::sort(by_height.begin(), by_height.end(), [this](VoxelId a, VoxelId b) {
     const Voxel* va = Find(a);
@@ -239,7 +246,7 @@ int World::StepPhysics(double dt, PushIntent push) {
     }
 
     if (support_id == 0 || IsStatic(support_id)) {
-      if (push.active && push.id == id) {
+      if (driven.count(id) != 0) {
         continue;
       }
       const Friction self = friction_of(id);
@@ -420,7 +427,12 @@ int World::StepPhysics(double dt, PushIntent push) {
       }
       const double mu =
           std::min(friction_of(id).value, friction_of(other).value);
-      friction_force += mu * mass_of(other) * kClampAccel;
+      const Voxel* other_voxel = Find(other);
+      const double clamp =
+          other_voxel == nullptr
+              ? CellsFromMeters(kPlainClampAccelMps2)
+              : CellsFromMeters(ClampAccelMps2Of(other_voxel->type));
+      friction_force += mu * mass_of(other) * clamp;
       const double other_vy = impl_->registry.get<Velocity>(other_entity).y;
       if (other_vy > 0.0) {
         carrier_vy += other_vy;

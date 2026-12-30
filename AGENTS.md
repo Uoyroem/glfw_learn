@@ -24,7 +24,7 @@ The menu lives in the `ui` layer. That layer does not know GLFW or Android: it r
 
 ## Always-on rules
 
-- Grid resolution is `kGridResolution`, currently 4096. Move step `kGridStep` is 1 cell of that grid. Level 1 gives size 2. A larger size is a smaller voxel.
+- Grid resolution is `kGridResolution`, currently 64. There are six levels, size 2 through 64. Move step `kGridStep` is 1 cell of that grid. Level 1 gives size 2 and is 0.5 m, so 1 m is 64 cells now. A larger size is a smaller voxel.
 - A voxel moves only by a grid step on one axis. Player push follows camera horizontal, including diagonal.
 - After the physics worker starts, the main thread does not call `GetWorld()`, `DrainChanges()`, `StepPhysics`, `Push`, `Impact`, `Split`, `Merge`, or `SetFace`.
 - Do not add ImGui yet.

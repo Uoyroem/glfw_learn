@@ -18,7 +18,7 @@ EnTT may be included only in domain `.cc` files and internal domain headers. Pub
 
 The menu lives in the `ui` layer. That layer does not know GLFW or Android: it receives screen size and a pointer, and returns `HudRect`s. OpenGL and Vulkan only draw that list.
 
-An adapter section is scaled with the grid. It is not the voxel size.
+An adapter section is 4 m and converts with the grid. It is not the voxel size.
 
 Both GPU adapters implement the same `IGpuCache` and `IRenderer` ports.
 

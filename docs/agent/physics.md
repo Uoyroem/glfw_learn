@@ -2,28 +2,32 @@
 
 - A voxel moves only by a grid step on one axis. Hold-to-push accumulates speed. A step happens when the remainder reaches `kGridStep`.
 - A dynamic body has density, mass, velocity, step remainder, and friction. Type is a prefab: `plain`, `ground`, `crate`.
-- `ground` is static: it is not integrated and does not enter a pushed chain. `World::Push` cancels the step if the target or a neighbor in the chain is static.
-- Free fall uses Earth gravity `9.81` m/s². Mass from size alone does not lock a body. A calm push gives `3` m/s², a sharp push gives an impulse from `14` m/s², vertical lift gives `14` m/s².
+- Density is SI: plain 700 kg/m³, crate 500 kg/m³, ground 1500 kg/m³. Mass is density times volume in m³, in kilograms. Crate is the lighter, weaker wooden crate. Plain is the denser block.
+- `ground` is static: it is not integrated and does not enter a pushed chain. `World::Push` cancels the step if the target or a neighbor in the chain is static. Ground does not split.
+- Free fall uses Earth gravity `9.81` m/s². A calm push gives `3` m/s², a sharp push gives an impulse from `14` m/s², vertical lift gives `14` m/s². These are true accelerations and are not divided by density.
 - Speed is capped at `20` m/s and does not depend on frame rate. The number of steps per frame follows from speed and `dt`.
-- On a support, friction couples a stack if the support acceleration is not greater than `μ * g`. A calm push of the top voxel pulls the lower one if friction is enough. Otherwise the top slides. On the ground a sliding body is slowed by kinetic friction. In air, horizontal speed is kept.
-- A side clamp gives vertical friction only after the bodies are pressed together. Pressed neighbors can lift a body, and if the force is not enough the body slides down. The clamp normal is set by `kClampAccel`.
+- On a support, friction couples a stack if the support acceleration is not greater than `μ * g`. A calm push of the top voxel pulls the lower one if friction is enough. Otherwise the top slides. While that push is held, ground friction is skipped for the driven support chain so the coarser cell can still accumulate a step. On the ground a sliding body is slowed by kinetic friction. In air, horizontal speed is kept.
+- Friction is plain 0.55/0.40, crate 0.70/0.50, ground 0.80/0.60.
+- A side clamp gives vertical friction only after the bodies are pressed together. Pressed neighbors can lift a body, and if the force is not enough the body slides down. Clamp normals are plain 12, crate 14, ground 16 m/s².
 - `World::StepPhysics` lives in domain. Session and runtime pass a `1/60` s step. The frame accumulator calls it up to four times and keeps a remainder smaller than one step. Horizontal push follows camera look. The step stays a grid cell.
 - Physics, the journal, and the snapshot belong to the application runtime. The frame wakes the worker, reads the last ready `WorldSnapshot`, and does not wait for a new snapshot. After the worker starts, the main thread does not call `GetWorld()`, `DrainChanges()`, `StepPhysics`, `Push`, `Impact`, `Split`, `Merge`, or `SetFace`.
 - The snapshot stores `generation`, the full voxel list, and the merged journal. Physics runtime also accumulates a presentation journal so a skipped generation does not lose changes. Aim reads the snapshot. The mesher needs neighbors from the adjacent section, so the voxel list is complete. Several steps in one frame accumulate the journal and merge it once at publication.
 - Hold-to-push is written to a mailbox and may be overwritten. Hit, split, merge, paint, and a sharp impulse go through a queue and are not coalesced. Tick order is commands, steps, publication.
 - If `CanDraw()` is false, there are no physics steps and pause time is not accumulated. The physics thread does not call `Upload`, `BeginFrame`, or Vulkan.
 - Dirty sections accumulate between frames. The mesh worker builds a CPU mesh from the latest snapshot. The main thread does not wait for the worker and, after a successful fence, uploads at most 4 ready meshes. A section stays dirty until the GPU has the mesh of the target generation. The first demo-world snapshot is built and uploaded in full before the mesh worker starts.
-- A one-cell shift still requires a rebuild: face covering changes. A ready mesh is uploaded even if the snapshot is already newer; otherwise movement waits for the newest build and the block jumps. Until a newer ready mesh exists, the previous GPU cache is drawn.
+- A one-cell shift still requires a rebuild: face covering changes. A ready mesh is uploaded even if the snapshot is already newer; otherwise movement waits for the newest build and the block jumps. Until a newer ready mesh exists, the previous GPU cache is drawn. If presentation lags, the picture jumps to the last integer occupancy and does not queue poses.
 - Vulkan `Upload` does not call `vkDeviceWaitIdle`. Old buffers are destroyed after the next successful fence. OpenGL upload stays on the frame thread.
 - Axis order in a step is Y, then X, then Z. A body that another chain has already moved does not integrate that same axis itself in this call. A successful `Push` copies the initiator's axis speed onto the chain.
 - The number of steps per frame equals the path `speed * dt` in cells, with a ceiling from `20` m/s. Each step stays one cell on one axis.
 - `World::Push` moves the whole dynamic chain that blocks the step. If the chain hits the ground `y < 0`, the step is cancelled entirely.
 - A position change is written to the journal as `Moved` and rebuilds the sections of the old and new volumes.
-- `World::Split` divides a voxel into eight children with half the extent, only if `Splittable` is present. Children stand from the parent's current origin, even if the parent has already moved by a step. Children inherit type, density, friction, and velocity. The finest voxel, size 4096, does not split further.
+- `World::Split` divides a voxel into eight children with half the extent, only if `Splittable` is present. Children stand from the parent's current origin, even if the parent has already moved by a step. Children inherit type, density, friction, and velocity. The finest voxel, size 64, does not split further.
 - `World::Merge` gathers exactly one octet of the same size and type if they fill the parent cube with no gap, outer faces of the same color match, and velocities are equal. If there are several octets or a gap, merge refuses. Size 2 does not merge further.
 - Merge does not run itself every frame.
-- Hit force is an integer number of split steps. Force 1 raises fragment level by 1, force 2 by 2. `World::Impact` repeats `Split` until the force is spent or the voxel is the finest. The force cap is `kMaxImpactForce`.
-- The world holds at most `kMaxVoxelCount` voxels. A full split of one level-1 voxel down to level 12 would make billions of bodies, so `Split` refuses when the limit is exhausted.
+- Only the player hit splits. Body collisions do not split.
+- The split threshold is fracture energy times voxel volume: plain 16000 J/m³, crate 12000 J/m³. Split speed depends on material, not voxel size. A level-1 cube is meant to survive a fall of about 2 m and split from the hit button.
+- Buttons 1/2/3 apply 1/2/3 times the aimed voxel threshold and 1/2/3 split-depth steps. `World::Impact` spends that energy and repeats `Split` until the depth is spent or the voxel is the finest. The force cap is `kMaxImpactForce`.
+- The world holds at most `kMaxVoxelCount` voxels, currently 65536. That is a budget. A full split of one level-1 cube down to the finest cell is promised only at six levels. `Split` refuses when the limit is exhausted.
 - Overlaps are found by a spatial hash with cell `kOverlapCell`. A full scan of every voxel on each physics step must not be restored.
 - A weak push still only moves. A hit first splits; falling and pushes of fragments then use ordinary physics.
 - On desktop, hit force is keys `1`, `2`, `3`. On the phone, when aiming, three purple buttons appear; brighter means a stronger hit. Hold does not repeat the hit. See also `docs/agent/input-and-menu.md`.

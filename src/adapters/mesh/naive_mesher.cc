@@ -263,10 +263,8 @@ void LitColor(const domain::Voxel& voxel, domain::FaceDir face,
   const domain::FaceProps props = voxel.faces[static_cast<int>(face)];
   float shade = 0.72f;
   FaceShade(face, shade);
-  const float ambient =
-      static_cast<float>(domain::kAmbientLight) /
-      static_cast<float>(domain::kMaxLightLevel);
-  const float scale = 1.0f / static_cast<float>(domain::kMaxLightReachCells);
+  const float ambient = static_cast<float>(domain::kAmbientIntensity);
+  const float scale = 1.0f / static_cast<float>(domain::kLightMax);
   r = props.r / 255.0f * shade * Clamp01(ambient + received.r * scale);
   g = props.g / 255.0f * shade * Clamp01(ambient + received.g * scale);
   b = props.b / 255.0f * shade * Clamp01(ambient + received.b * scale);

@@ -21,9 +21,10 @@
 namespace glfw_learn::sandbox {
 namespace {
 
-constexpr float kPickDistance = 80000.0f;
-constexpr float kCameraUnitsPerSecond =
-    3.0f * static_cast<float>(domain::kGridResolution);
+constexpr float kPickDistance =
+    static_cast<float>(domain::CellsFromMeters(domain::kAimMeters));
+constexpr float kCameraMetersPerSecond =
+    static_cast<float>(domain::kCameraSpeedMps);
 
 bool RayHitsAabb(float ox, float oy, float oz, float dx, float dy, float dz,
                  const domain::Aabb& box, float max_distance, float& hit) {
@@ -69,6 +70,10 @@ std::optional<domain::VoxelId> PickVoxel(
   float fz = 0;
   camera.Position(px, py, pz);
   camera.Forward(fx, fy, fz);
+  const float cells = static_cast<float>(domain::kCellsPerMeter);
+  px *= cells;
+  py *= cells;
+  pz *= cells;
 
   std::optional<domain::VoxelId> best;
   float best_hit = kPickDistance;
@@ -100,7 +105,7 @@ void RunSession(application::IWorldStore& store,
   const int initial_height = host.Height() > 0 ? host.Height() : 1;
   const float aspect = static_cast<float>(std::max(host.Width(), 1)) /
                        static_cast<float>(initial_height);
-  Camera camera(aspect, kCameraUnitsPerSecond, 0.12f);
+  Camera camera(aspect, kCameraMetersPerSecond, 0.12f);
 
   float last_time = host.TimeSeconds();
   bool painted = false;

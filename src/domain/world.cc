@@ -160,7 +160,11 @@ bool World::SetMass(VoxelId id, double mass) {
   if (extent <= 0) {
     return false;
   }
-  const double density = mass / MassFromDensity(1.0, extent);
+  const double volume = VolumeM3(extent);
+  if (volume <= 0.0) {
+    return false;
+  }
+  const double density = mass / volume;
   impl_->registry.get<Density>(entity->second).value = density;
   impl_->registry.get<Mass>(entity->second).value = mass;
   return true;
@@ -440,8 +444,10 @@ std::optional<VoxelId> World::Merge(VoxelId id) {
       impl_->registry.get<Mass>(entity->second).value = mass_sum;
       const int extent = parent.Extent();
       if (extent > 0 && impl_->registry.all_of<Density>(entity->second)) {
-        impl_->registry.get<Density>(entity->second).value =
-            mass_sum / MassFromDensity(1.0, extent);
+        const double volume = VolumeM3(extent);
+        if (volume > 0.0) {
+          impl_->registry.get<Density>(entity->second).value = mass_sum / volume;
+        }
       }
     }
     if (impl_->registry.all_of<Friction>(entity->second)) {
@@ -465,37 +471,44 @@ std::optional<VoxelId> World::Merge(VoxelId id) {
   return parent_id;
 }
 
+int World::ApplyImpactEnergy(VoxelId id, double energy, int depth_left) {
+  const Voxel* voxel = Find(id);
+  if (voxel == nullptr || depth_left <= 0 || !IsSplittable(id)) {
+    return 0;
+  }
+  const double threshold = FractureThreshold(voxel->type, voxel->Extent());
+  if (threshold <= 0.0 || energy + 1.0e-9 < threshold) {
+    return 0;
+  }
+  const std::optional<std::vector<VoxelId>> children = Split(id);
+  if (!children.has_value()) {
+    return 0;
+  }
+  const double leftover = energy - threshold;
+  const double child_energy =
+      leftover / static_cast<double>(children->size());
+  int applied = 1;
+  for (const VoxelId child : *children) {
+    applied = std::max(applied,
+                       1 + ApplyImpactEnergy(child, child_energy, depth_left - 1));
+  }
+  return applied;
+}
+
 int World::Impact(VoxelId id, int force) {
-  if (force < 1 || Find(id) == nullptr) {
+  const Voxel* voxel = Find(id);
+  if (force < 1 || voxel == nullptr) {
     return 0;
   }
   if (force > kMaxImpactForce) {
     force = kMaxImpactForce;
   }
-
-  int applied = 0;
-  std::vector<VoxelId> current{id};
-  for (int step = 0; step < force; ++step) {
-    std::vector<VoxelId> next;
-    bool split_any = false;
-    for (const VoxelId voxel_id : current) {
-      const std::optional<std::vector<VoxelId>> children = Split(voxel_id);
-      if (!children.has_value()) {
-        if (Find(voxel_id) != nullptr) {
-          next.push_back(voxel_id);
-        }
-        continue;
-      }
-      split_any = true;
-      next.insert(next.end(), children->begin(), children->end());
-    }
-    if (!split_any) {
-      break;
-    }
-    current.swap(next);
-    ++applied;
+  const double threshold = FractureThreshold(voxel->type, voxel->Extent());
+  if (threshold <= 0.0) {
+    return 0;
   }
-  return applied;
+  // Force N applies N times the aimed voxel threshold and N depth steps.
+  return ApplyImpactEnergy(id, static_cast<double>(force) * threshold, force);
 }
 
 const Voxel* World::Find(VoxelId id) const {
@@ -640,28 +653,26 @@ void World::BindBody(VoxelId id, VoxelTypeId type, int extent) {
   impl_->entities[id] = entity;
   impl_->registry.emplace<VoxelBody>(entity, VoxelBody{id});
 
+  const double density = DensityOf(type);
+  impl_->registry.emplace<Density>(entity, Density{density});
+  impl_->registry.emplace<Mass>(entity, Mass{MassFromDensity(density, extent)});
+  impl_->registry.emplace<Velocity>(entity);
+  impl_->registry.emplace<PrevHoriz>(entity);
+
   if (type == VoxelTypeId::Ground) {
     impl_->registry.emplace<Static>(entity);
     impl_->registry.emplace<Friction>(
         entity, Friction{kGroundFriction, kGroundKineticFriction});
-    impl_->registry.emplace<Velocity>(entity);
-    impl_->registry.emplace<PrevHoriz>(entity);
     return;
   }
 
-  const double density =
-      type == VoxelTypeId::Crate ? kCrateDensity : kPlainDensity;
   const double friction =
       type == VoxelTypeId::Crate ? kCrateFriction : kPlainFriction;
   const double kinetic = type == VoxelTypeId::Crate ? kCrateKineticFriction
                                                     : kPlainKineticFriction;
   impl_->registry.emplace<Splittable>(entity);
-  impl_->registry.emplace<Density>(entity, Density{density});
-  impl_->registry.emplace<Mass>(entity, Mass{MassFromDensity(density, extent)});
-  impl_->registry.emplace<Velocity>(entity);
   impl_->registry.emplace<Friction>(entity, Friction{friction, kinetic});
   impl_->registry.emplace<StepRemainder>(entity);
-  impl_->registry.emplace<PrevHoriz>(entity);
 }
 
 void World::UnbindBody(VoxelId id) {

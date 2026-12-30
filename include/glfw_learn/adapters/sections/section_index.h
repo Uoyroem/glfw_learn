@@ -1,10 +1,12 @@
 #pragma once
 
 #include "glfw_learn/application/ports.h"
+#include "glfw_learn/domain/types.h"
 
 namespace glfw_learn::adapters {
 
-inline constexpr int kSectionSize = 65536;
+inline constexpr int kSectionSize =
+    domain::CellsFromMetersRounded(domain::kSectionMeters);
 
 class SectionIndex final : public application::ISectionIndex {
  public:
