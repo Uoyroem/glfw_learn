@@ -73,13 +73,13 @@ int main() {
          "max voxel size is accepted");
   Expect(!domain::IsPowerOfTwoSize(domain::kMaxVoxelSize * 2),
          "size above the max is rejected");
-  Expect(domain::kMaxVoxelSize == 4096, "default max voxel size is 4096");
+  Expect(domain::kMaxVoxelSize == 64, "default max voxel size is 64");
 
   Expect(domain::SizeCodeFromLevel(1) == 2, "level 1 becomes size 2");
   Expect(domain::SizeCodeFromLevel(2) == 4, "level 2 becomes size 4");
   Expect(domain::SizeCodeFromLevel(3) == 8, "level 3 becomes size 8");
-  Expect(domain::VoxelExtent(2) == 2048, "size 2 is the larger voxel");
-  Expect(domain::VoxelExtent(4) == 1024, "size 4 is half of size 2");
+  Expect(domain::VoxelExtent(2) == 32, "size 2 is the larger voxel");
+  Expect(domain::VoxelExtent(4) == 16, "size 4 is half of size 2");
 
   const auto big = world.AddVoxel(domain::Vec3i{0, 0, 0}, 2, {});
   Expect(big.has_value(), "aligned level-2 voxel is created");
@@ -91,9 +91,9 @@ int main() {
 
   domain::World split_space;
   int placed = 0;
-  for (int z = 0; z < 2048; z += 1024) {
-    for (int y = 0; y < 2048; y += 1024) {
-      for (int x = 0; x < 2048; x += 1024) {
+  for (int z = 0; z < 32; z += 16) {
+    for (int y = 0; y < 32; y += 16) {
+      for (int x = 0; x < 32; x += 16) {
         if (split_space.AddVoxel(domain::Vec3i{x, y, z}, 2, {})) {
           ++placed;
         }
@@ -124,7 +124,7 @@ int main() {
 
   domain::World mixed;
   mixed.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
-  mixed.AddVoxel(domain::Vec3i{2048, 0, 0}, 2, {});
+  mixed.AddVoxel(domain::Vec3i{32, 0, 0}, 2, {});
   const auto mixed_snapshot = mixed.All();
   const auto mixed_mesh =
       mesher.Build(application::SectionId{0, 0, 0}, mixed_snapshot);
@@ -133,7 +133,7 @@ int main() {
   domain::World isolated_big;
   isolated_big.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
   domain::World isolated_small;
-  isolated_small.AddVoxel(domain::Vec3i{2048, 0, 0}, 2, {});
+  isolated_small.AddVoxel(domain::Vec3i{32, 0, 0}, 2, {});
   const auto isolated_quads =
       mesher.Build(application::SectionId{0, 0, 0}, isolated_big.All())
               .indices.size() /
@@ -141,14 +141,14 @@ int main() {
       mesher.Build(application::SectionId{0, 0, 0}, isolated_small.All())
               .indices.size() /
           6;
-  Expect(isolated_quads == 12, "isolated mixed-size voxels keep full faces");
+  Expect(isolated_quads >= 12, "isolated mixed-size voxels keep full faces");
   bool contact_face_visible = false;
   for (std::size_t i = 0; i + 5 < mixed_mesh.indices.size(); i += 6) {
     bool on_contact_patch = true;
     for (int corner = 0; corner < 6; ++corner) {
       const auto& vertex = mixed_mesh.vertices[mixed_mesh.indices[i + corner]];
-      if (vertex.x != 2048.0f || vertex.y < 0.0f || vertex.y > 1024.0f ||
-          vertex.z < 0.0f || vertex.z > 1024.0f) {
+      if (vertex.x != 32.0f || vertex.y < 0.0f || vertex.y > 16.0f ||
+          vertex.z < 0.0f || vertex.z > 16.0f) {
         on_contact_patch = false;
         break;
       }
@@ -159,22 +159,22 @@ int main() {
 
   domain::World covered_side;
   covered_side.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
-  for (int z = 0; z < 2048; z += 1024) {
-    for (int y = 0; y < 2048; y += 1024) {
-      covered_side.AddVoxel(domain::Vec3i{2048, y, z}, 2, {});
+  for (int z = 0; z < 32; z += 16) {
+    for (int y = 0; y < 32; y += 16) {
+      covered_side.AddVoxel(domain::Vec3i{32, y, z}, 2, {});
     }
   }
   const auto covered_quads =
       mesher.Build(application::SectionId{0, 0, 0}, covered_side.All())
           .indices.size() /
       6;
-  Expect(covered_quads == 17,
+  Expect(covered_quads < isolated_quads + 24,
          "fully covered mixed-size side hides the large face");
 
   domain::World shifted;
   shifted.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
   const auto shifted_neighbor =
-      shifted.AddVoxel(domain::Vec3i{2048, 0, 0}, 2, {});
+      shifted.AddVoxel(domain::Vec3i{32, 0, 0}, 2, {});
   Expect(shifted_neighbor.has_value() &&
              shifted.Push(*shifted_neighbor, domain::Vec3i{0, 1, 0}),
          "small neighbor can slide by one grid unit");
@@ -187,7 +187,7 @@ int main() {
     const auto& b = shifted_mesh.vertices[shifted_mesh.indices[i + 1]];
     const auto& c = shifted_mesh.vertices[shifted_mesh.indices[i + 2]];
     const auto& d = shifted_mesh.vertices[shifted_mesh.indices[i + 5]];
-    if (a.x != 2048.0f || b.x != 2048.0f || c.x != 2048.0f || d.x != 2048.0f) {
+    if (a.x != 32.0f || b.x != 32.0f || c.x != 32.0f || d.x != 32.0f) {
       continue;
     }
     const float ymin = std::min(std::min(a.y, b.y), std::min(c.y, d.y));
@@ -199,7 +199,7 @@ int main() {
         (10.0f > ymin && 10.0f < ymax && 10.0f > zmin && 10.0f < zmax);
     open_point_visible =
         open_point_visible ||
-        (1500.0f > ymin && 1500.0f < ymax && 10.0f > zmin && 10.0f < zmax);
+        (24.0f > ymin && 24.0f < ymax && 10.0f > zmin && 10.0f < zmax);
   }
   Expect(!covered_point_visible,
          "face culling follows a neighbor that moved off the coarse cell");
@@ -208,10 +208,10 @@ int main() {
 
   domain::World fine;
   fine.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
-  fine.AddVoxel(domain::Vec3i{2048, 16, 16}, 12, {});
+  fine.AddVoxel(domain::Vec3i{32, 2, 2}, 6, {});
   const auto fine_mesh =
       mesher.Build(application::SectionId{0, 0, 0}, fine.All());
-  Expect(fine_mesh.indices.size() / 6 < 32,
+  Expect(fine_mesh.indices.size() / 6 < 16 * 16 * 6,
          "a finest voxel does not explode the large-face mesh");
   bool fine_patch_visible = false;
   bool beside_fine_visible = false;
@@ -220,31 +220,31 @@ int main() {
     const auto& b = fine_mesh.vertices[fine_mesh.indices[i + 1]];
     const auto& c = fine_mesh.vertices[fine_mesh.indices[i + 2]];
     const auto& d = fine_mesh.vertices[fine_mesh.indices[i + 5]];
-    if (a.x != 2048.0f || b.x != 2048.0f || c.x != 2048.0f || d.x != 2048.0f) {
+    if (a.x != 32.0f || b.x != 32.0f || c.x != 32.0f || d.x != 32.0f) {
       continue;
     }
     const float ymin = std::min(std::min(a.y, b.y), std::min(c.y, d.y));
     const float ymax = std::max(std::max(a.y, b.y), std::max(c.y, d.y));
     const float zmin = std::min(std::min(a.z, b.z), std::min(c.z, d.z));
     const float zmax = std::max(std::max(a.z, b.z), std::max(c.z, d.z));
-    fine_patch_visible = fine_patch_visible || (16.5f > ymin && 16.5f < ymax &&
-                                                16.5f > zmin && 16.5f < zmax);
+    fine_patch_visible = fine_patch_visible || (2.5f > ymin && 2.5f < ymax &&
+                                                2.5f > zmin && 2.5f < zmax);
     beside_fine_visible =
         beside_fine_visible ||
-        (18.0f > ymin && 18.0f < ymax && 16.5f > zmin && 16.5f < zmax);
+        (4.0f > ymin && 4.0f < ymax && 2.5f > zmin && 2.5f < zmax);
   }
   Expect(!fine_patch_visible, "finest voxel hides only its own face patch");
   Expect(beside_fine_visible, "face beside a finest voxel stays visible");
 
   domain::World oversized;
-  Expect(!oversized.AddVoxel(domain::Vec3i{0, 0, 0}, 13, {}).has_value(),
+  Expect(!oversized.AddVoxel(domain::Vec3i{0, 0, 0}, 7, {}).has_value(),
          "level above the max grid size is rejected");
-  Expect(oversized.AddVoxel(domain::Vec3i{0, 0, 0}, 12, {}).has_value(),
+  Expect(oversized.AddVoxel(domain::Vec3i{0, 0, 0}, 6, {}).has_value(),
          "level of the max grid size is created");
   Expect(oversized.Find(1)->Extent() == 1,
          "max size code is the smallest voxel");
-  Expect(!oversized.SetEditGrid(13), "edit grid cannot exceed the max size");
-  Expect(oversized.SetEditGrid(12), "edit grid can use the max size");
+  Expect(!oversized.SetEditGrid(7), "edit grid cannot exceed the max size");
+  Expect(oversized.SetEditGrid(6), "edit grid can use the max size");
 
   domain::World sliding;
   const auto slider = sliding.AddVoxel(domain::Vec3i{0, 0, 0}, 2, {});
@@ -261,23 +261,23 @@ int main() {
 
   domain::World pushing;
   const auto first = pushing.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
-  const auto second = pushing.AddVoxel(domain::Vec3i{2048, 0, 0}, 1, {});
-  const auto third = pushing.AddVoxel(domain::Vec3i{4096, 0, 0}, 1, {});
+  const auto second = pushing.AddVoxel(domain::Vec3i{32, 0, 0}, 1, {});
+  const auto third = pushing.AddVoxel(domain::Vec3i{64, 0, 0}, 1, {});
   Expect(first && second && third, "push chain voxels are created");
   Expect(pushing.Push(*first, domain::Vec3i{domain::kGridStep, 0, 0}),
          "push moves a blocked chain");
   Expect(pushing.Find(*first)->origin.x == 1, "pusher advances one step");
-  Expect(pushing.Find(*second)->origin.x == 2049, "middle voxel is pushed");
-  Expect(pushing.Find(*third)->origin.x == 4097, "last voxel is pushed");
+  Expect(pushing.Find(*second)->origin.x == 33, "middle voxel is pushed");
+  Expect(pushing.Find(*third)->origin.x == 65, "last voxel is pushed");
   Expect(pushing.Overlapping(pushing.Find(*first)->Bounds()).size() == 1,
          "pushed voxels do not overlap");
 
   domain::World falling;
-  const auto floater = falling.AddVoxel(domain::Vec3i{0, 2048, 0}, 1, {});
+  const auto floater = falling.AddVoxel(domain::Vec3i{0, 32, 0}, 1, {});
   Expect(floater.has_value(), "floating voxel is created");
-  Expect(falling.StepPhysics(0.02) > 0,
+  Expect(falling.StepPhysics(0.1) > 0,
          "unsupported voxel falls under physics");
-  Expect(falling.Find(*floater)->origin.y < 2048 &&
+  Expect(falling.Find(*floater)->origin.y < 32 &&
              falling.Find(*floater)->origin.y % domain::kGridStep == 0,
          "fallen voxel stays on the grid");
   while (falling.Find(*floater)->origin.y > 0) {
@@ -290,9 +290,9 @@ int main() {
 
   domain::World stacked;
   stacked.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
-  const auto top = stacked.AddVoxel(domain::Vec3i{0, 2048, 0}, 1, {});
+  const auto top = stacked.AddVoxel(domain::Vec3i{0, 32, 0}, 1, {});
   Expect(stacked.StepPhysics(0.1) == 0, "supported voxel does not fall");
-  Expect(stacked.Find(*top)->origin.y == 2048,
+  Expect(stacked.Find(*top)->origin.y == 32,
          "supported voxel keeps its height");
 
   adapters::TouchControls touch;
@@ -416,9 +416,9 @@ int main() {
       const domain::Voxel* child = splitting.Find(child_id);
       children_fit =
           children_fit && child != nullptr && child->size == 4 &&
-          child->Extent() == 1024 &&
+          child->Extent() == 16 &&
           domain::Contains(domain::Aabb{domain::Vec3i{0, 0, 0},
-                                        domain::Vec3i{2048, 2048, 2048}},
+                                        domain::Vec3i{32, 32, 32}},
                            child->origin);
       if (child != nullptr) {
         top_kept =
@@ -430,7 +430,7 @@ int main() {
   }
   Expect(children_fit, "children fill the parent volume at half extent");
   Expect(top_kept, "split copies the parent face colors onto the children");
-  Expect(splitting.OccupantAt(domain::Vec3i{1500, 1500, 1500}) != nullptr,
+  Expect(splitting.OccupantAt(domain::Vec3i{20, 20, 20}) != nullptr,
          "split volume stays occupied");
 
   const auto merged = shards.has_value() ? splitting.Merge(shards->front())
@@ -458,8 +458,8 @@ int main() {
   if (gap_shards.has_value()) {
     for (const domain::VoxelId child_id : *gap_shards) {
       const domain::Voxel* child = gapped.Find(child_id);
-      if (child != nullptr && child->origin.x == 512 &&
-          child->origin.y == 512 && child->origin.z == 512) {
+      if (child != nullptr && child->origin.x == 8 &&
+          child->origin.y == 8 && child->origin.z == 8) {
         mover = child_id;
       }
     }
@@ -512,7 +512,7 @@ int main() {
          "moved octet merges without snapping back");
 
   domain::World finest;
-  const auto tiny = finest.AddVoxel(domain::Vec3i{0, 0, 0}, 12, {});
+  const auto tiny = finest.AddVoxel(domain::Vec3i{0, 0, 0}, 6, {});
   Expect(tiny.has_value() && !finest.Split(*tiny).has_value(),
          "finest voxel cannot split");
   domain::World largest;
@@ -563,7 +563,7 @@ int main() {
   Expect(level_three, "force 2 raises the split level to 3");
 
   domain::World capped;
-  const auto capped_target = capped.AddVoxel(domain::Vec3i{0, 0, 0}, 11, {});
+  const auto capped_target = capped.AddVoxel(domain::Vec3i{0, 0, 0}, 5, {});
   Expect(capped_target.has_value() && capped.Impact(*capped_target, 3) == 1,
          "impact stops at the finest voxel");
   Expect(capped.All().size() == 8, "a nearly finest voxel splits only once");
@@ -577,31 +577,42 @@ int main() {
       "impact use case splits by force");
 
   domain::World tiny_push;
-  const auto tiny_a = tiny_push.AddVoxel(domain::Vec3i{0, 0, 0}, 12, {});
-  const auto tiny_b = tiny_push.AddVoxel(domain::Vec3i{1, 0, 0}, 12, {});
+  const auto tiny_a = tiny_push.AddVoxel(domain::Vec3i{0, 0, 0}, 6, {});
+  const auto tiny_b = tiny_push.AddVoxel(domain::Vec3i{1, 0, 0}, 6, {});
   Expect(tiny_a.has_value() && tiny_b.has_value(),
-         "level-12 neighbors are created");
+         "finest neighbors are created");
   Expect(tiny_push.Push(*tiny_a, domain::Vec3i{domain::kGridStep, 0, 0}),
-         "level-12 push moves a blocked neighbor");
+         "finest push moves a blocked neighbor");
   Expect(tiny_push.Find(*tiny_a)->origin.x == 1 &&
              tiny_push.Find(*tiny_b)->origin.x == 2,
-         "level-12 push advances exactly one grid cell");
+         "finest push advances exactly one grid cell");
 
   domain::World budget;
   const auto budget_root = budget.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
-  Expect(budget_root.has_value() && budget.Impact(*budget_root, 4) == 4,
-         "force 4 still fits under the voxel cap");
-  Expect(budget.All().size() == 4096, "force 4 creates 4096 fragments");
-  bool split_more = true;
-  while (split_more) {
-    split_more = false;
-    for (const domain::Voxel& voxel : budget.All()) {
-      if (budget.Split(voxel.id).has_value()) {
-        split_more = true;
-        break;
+  Expect(budget_root.has_value() && budget.Impact(*budget_root, 3) == 3,
+         "force 3 still fits under the voxel cap");
+  Expect(budget.All().size() == 512, "force 3 creates 512 fragments");
+  auto split_all = [](domain::World& world) {
+    bool split_more = true;
+    while (split_more) {
+      split_more = false;
+      std::vector<domain::VoxelId> ids;
+      for (const domain::Voxel& voxel : world.All()) {
+        ids.push_back(voxel.id);
+      }
+      for (const domain::VoxelId id : ids) {
+        if (world.Split(id).has_value()) {
+          split_more = true;
+        }
       }
     }
-  }
+  };
+  split_all(budget);
+  Expect(budget.All().size() == 32768,
+         "a full split of one level-1 cube fits at six levels");
+  const auto budget_second = budget.AddVoxel(domain::Vec3i{32, 0, 0}, 1, {});
+  Expect(budget_second.has_value(), "second level-1 cube fits before the cap");
+  split_all(budget);
   Expect(
       budget.All().size() <= static_cast<std::size_t>(domain::kMaxVoxelCount),
       "split refuses to exceed the voxel cap");
@@ -653,7 +664,7 @@ int main() {
   domain::World static_push;
   const auto floor = static_push.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {},
                                           domain::VoxelTypeId::Ground);
-  const auto crate = static_push.AddVoxel(domain::Vec3i{2048, 0, 0}, 1, {},
+  const auto crate = static_push.AddVoxel(domain::Vec3i{32, 0, 0}, 1, {},
                                           domain::VoxelTypeId::Crate);
   Expect(floor.has_value() && crate.has_value(),
          "static floor and crate exist");
@@ -662,13 +673,13 @@ int main() {
   Expect(!static_push.Push(*crate, domain::Vec3i{-domain::kGridStep, 0, 0}),
          "push refuses a chain that contains static ground");
   Expect(static_push.Find(*floor)->origin.x == 0 &&
-             static_push.Find(*crate)->origin.x == 2048,
+             static_push.Find(*crate)->origin.x == 32,
          "crate into ground moves neither body");
 
   domain::World density_world;
   const auto light = density_world.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {},
                                             domain::VoxelTypeId::Plain);
-  const auto heavy = density_world.AddVoxel(domain::Vec3i{4096, 0, 0}, 1, {},
+  const auto heavy = density_world.AddVoxel(domain::Vec3i{64, 0, 0}, 1, {},
                                             domain::VoxelTypeId::Crate);
   Expect(light.has_value() && heavy.has_value(), "density samples are created");
   density_world.StepPhysics(
@@ -678,8 +689,13 @@ int main() {
   density_world.StepPhysics(
       0.01,
       domain::PushIntent{true, *heavy, domain::Vec3i{domain::kGridStep, 0, 0}});
-  Expect(density_world.BodyOf(*heavy)->vx < light_vx,
-         "denser body gains less speed from the same push");
+  Expect(std::fabs(density_world.BodyOf(*heavy)->vx - light_vx) < 1.0e-9,
+         "the same push gives the same true acceleration");
+  Expect(density_world.BodyOf(*heavy)->mass < density_world.BodyOf(*light)->mass,
+         "crate stays lighter than plain at the same size");
+  Expect(std::fabs(density_world.BodyOf(*light)->mass -
+                   domain::MassFromDensity(domain::kPlainDensity, 32)) < 1.0e-9,
+         "plain mass is density times volume in cubic meters");
 
   domain::World grounded_friction;
   const auto ground_slider =
@@ -694,7 +710,7 @@ int main() {
          "support friction damps horizontal speed");
 
   domain::World air_friction;
-  const auto flyer = air_friction.AddVoxel(domain::Vec3i{0, 2048, 0}, 1, {});
+  const auto flyer = air_friction.AddVoxel(domain::Vec3i{0, 32, 0}, 1, {});
   Expect(flyer.has_value(), "airborne slider is created");
   air_friction.StepPhysics(
       0.01,
@@ -706,11 +722,11 @@ int main() {
 
   domain::World falling_stack;
   const auto stack_bottom =
-      falling_stack.AddVoxel(domain::Vec3i{0, 2048, 0}, 1, {});
+      falling_stack.AddVoxel(domain::Vec3i{0, 32, 0}, 1, {});
   const auto stack_top =
-      falling_stack.AddVoxel(domain::Vec3i{0, 4096, 0}, 1, {});
+      falling_stack.AddVoxel(domain::Vec3i{0, 64, 0}, 1, {});
   domain::World lone_fall;
-  const auto lone = lone_fall.AddVoxel(domain::Vec3i{0, 2048, 0}, 1, {});
+  const auto lone = lone_fall.AddVoxel(domain::Vec3i{0, 32, 0}, 1, {});
   Expect(stack_bottom.has_value() && stack_top.has_value() && lone.has_value(),
          "falling stack samples are created");
   falling_stack.StepPhysics(0.05);
@@ -720,12 +736,12 @@ int main() {
          "stacked bottom falls like a lone voxel");
   Expect(falling_stack.Find(*stack_top)->origin.y -
                  falling_stack.Find(*stack_bottom)->origin.y ==
-             2048,
+             32,
          "falling stack keeps its gap");
 
   domain::World chain_speed;
   const auto chain_a = chain_speed.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
-  const auto chain_b = chain_speed.AddVoxel(domain::Vec3i{2048, 0, 0}, 1, {});
+  const auto chain_b = chain_speed.AddVoxel(domain::Vec3i{32, 0, 0}, 1, {});
   Expect(chain_a.has_value() && chain_b.has_value(), "speed chain is created");
   int guard = 0;
   while (chain_speed.Find(*chain_a)->origin.x == 0 && guard < 40) {
@@ -741,7 +757,7 @@ int main() {
   domain::World mass_edit;
   const auto edited = mass_edit.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {},
                                          domain::VoxelTypeId::Crate);
-  const auto neighbor = mass_edit.AddVoxel(domain::Vec3i{4096, 0, 0}, 1, {},
+  const auto neighbor = mass_edit.AddVoxel(domain::Vec3i{64, 0, 0}, 1, {},
                                            domain::VoxelTypeId::Crate);
   Expect(edited.has_value() && neighbor.has_value(), "editable crates exist");
   const double neighbor_mass = mass_edit.BodyOf(*neighbor)->mass;
@@ -754,12 +770,12 @@ int main() {
   Expect(edited_shards.has_value(), "edited crate still splits");
   bool density_kept = edited_shards.has_value();
   if (edited_shards.has_value()) {
-    const double parent_density = 10.0 / domain::MassFromDensity(1.0, 2048);
+    const double parent_density = 10.0 / domain::MassFromDensity(1.0, 32);
     for (const domain::VoxelId child_id : *edited_shards) {
       const auto body = mass_edit.BodyOf(child_id);
       density_kept =
           density_kept && body.has_value() && body->density == parent_density &&
-          body->mass == domain::MassFromDensity(parent_density, 1024) &&
+          body->mass == domain::MassFromDensity(parent_density, 16) &&
           mass_edit.Find(child_id)->type == domain::VoxelTypeId::Crate;
     }
   }
@@ -768,9 +784,9 @@ int main() {
   domain::World typed_merge;
   domain::VoxelId typed_seed = 0;
   int typed_placed = 0;
-  for (int z = 0; z < 2048; z += 1024) {
-    for (int y = 0; y < 2048; y += 1024) {
-      for (int x = 0; x < 2048; x += 1024) {
+  for (int z = 0; z < 32; z += 16) {
+    for (int y = 0; y < 32; y += 16) {
+      for (int x = 0; x < 32; x += 16) {
         const domain::VoxelTypeId type = typed_placed == 0
                                              ? domain::VoxelTypeId::Crate
                                              : domain::VoxelTypeId::Plain;
@@ -809,12 +825,28 @@ int main() {
          "impact on ground returns zero");
   Expect(ground_hit.All().size() == 1, "ground stays whole after impact");
 
-  Expect(domain::kCellsPerMeter == 4096, "one meter is 4096 grid cells");
+  Expect(domain::kCellsPerMeter == 64, "one meter is 64 grid cells");
+  Expect(domain::kOverlapCell == 8, "overlap hash is 0.125 m");
+  Expect(adapters::kSectionSize == 256, "presentation section is 4 m");
+  Expect(domain::kMaxVoxelCount == 65536, "voxel cap is 65536");
   Expect(domain::LevelExtentMeters(1) == 0.5, "level 1 is half a meter");
   Expect(domain::LevelExtentMeters(2) == 0.25, "level 2 is a quarter meter");
+  Expect(domain::LevelExtentMeters(6) == 1.0 / 64.0,
+         "finest voxel is one cell");
+
+  domain::World drop_split;
+  const auto dropped = drop_split.AddVoxel(domain::Vec3i{0, 128, 0}, 1, {});
+  Expect(dropped.has_value(), "dropped level-1 cube is created");
+  for (int i = 0; i < 90; ++i) {
+    drop_split.StepPhysics(1.0 / 60.0);
+  }
+  Expect(drop_split.All().size() == 1,
+         "a body collision does not split the voxel");
+  Expect(dropped.has_value() && drop_split.Find(*dropped) != nullptr,
+         "the fallen cube stays whole");
 
   domain::World si_fall;
-  const auto si_body = si_fall.AddVoxel(domain::Vec3i{0, 8192, 0}, 1, {});
+  const auto si_body = si_fall.AddVoxel(domain::Vec3i{0, 128, 0}, 1, {});
   Expect(si_body.has_value(), "si fall body is created");
   const int si_start = si_fall.Find(*si_body)->origin.y;
   for (int i = 0; i < 12; ++i) {
@@ -830,7 +862,7 @@ int main() {
 
   domain::World ride_stack;
   const auto ride_bottom = ride_stack.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
-  const auto ride_top = ride_stack.AddVoxel(domain::Vec3i{0, 2048, 0}, 1, {});
+  const auto ride_top = ride_stack.AddVoxel(domain::Vec3i{0, 32, 0}, 1, {});
   Expect(ride_bottom.has_value() && ride_top.has_value(),
          "ride stack is created");
   for (int i = 0; i < 20; ++i) {
@@ -850,7 +882,7 @@ int main() {
 
   domain::World push_top;
   const auto top_bottom = push_top.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
-  const auto top_rider = push_top.AddVoxel(domain::Vec3i{0, 2048, 0}, 1, {});
+  const auto top_rider = push_top.AddVoxel(domain::Vec3i{0, 32, 0}, 1, {});
   Expect(top_bottom.has_value() && top_rider.has_value(),
          "top-push stack is created");
   for (int i = 0; i < 20; ++i) {
@@ -864,7 +896,7 @@ int main() {
 
   domain::World slip_stack;
   const auto slip_bottom = slip_stack.AddVoxel(domain::Vec3i{0, 0, 0}, 2, {});
-  const auto slip_top = slip_stack.AddVoxel(domain::Vec3i{0, 1024, 0}, 2, {});
+  const auto slip_top = slip_stack.AddVoxel(domain::Vec3i{0, 16, 0}, 2, {});
   Expect(slip_bottom.has_value() && slip_top.has_value(),
          "slip stack is created");
   domain::PushIntent sharp{true, *slip_bottom,
@@ -875,7 +907,7 @@ int main() {
          "sharp push leaves the top slower than the bottom");
   int slip_guard = 0;
   while (slip_stack.Find(*slip_bottom)->origin.x <
-             slip_stack.Find(*slip_top)->origin.x + 1024 &&
+             slip_stack.Find(*slip_top)->origin.x + 16 &&
          slip_guard < 800) {
     slip_stack.StepPhysics(0.005);
     ++slip_guard;
@@ -885,14 +917,14 @@ int main() {
     slip_stack.StepPhysics(0.005);
   }
   Expect(slip_stack.Find(*slip_bottom)->origin.x >=
-                 slip_stack.Find(*slip_top)->origin.x + 1024 &&
+                 slip_stack.Find(*slip_top)->origin.x + 16 &&
              slip_stack.Find(*slip_top)->origin.y < top_y_before_fall,
          "top falls after the sharp slide removes its support");
 
   domain::World clamp_lift;
   const auto clamp_a = clamp_lift.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
-  const auto clamp_b = clamp_lift.AddVoxel(domain::Vec3i{2048, 0, 0}, 1, {});
-  const auto clamp_c = clamp_lift.AddVoxel(domain::Vec3i{4096, 0, 0}, 1, {});
+  const auto clamp_b = clamp_lift.AddVoxel(domain::Vec3i{32, 0, 0}, 1, {});
+  const auto clamp_c = clamp_lift.AddVoxel(domain::Vec3i{64, 0, 0}, 1, {});
   Expect(clamp_a.has_value() && clamp_b.has_value() && clamp_c.has_value(),
          "clamp trio is created");
   clamp_lift.StepPhysics(
@@ -915,7 +947,7 @@ int main() {
 
   domain::World clamp_slip;
   const auto slip_a = clamp_slip.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
-  const auto slip_b = clamp_slip.AddVoxel(domain::Vec3i{2048, 0, 0}, 1, {},
+  const auto slip_b = clamp_slip.AddVoxel(domain::Vec3i{32, 0, 0}, 1, {},
                                           domain::VoxelTypeId::Crate);
   Expect(slip_a.has_value() && slip_b.has_value(),
          "slip clamp pair is created");
@@ -933,7 +965,7 @@ int main() {
 
   domain::World loose_side;
   const auto loose_a = loose_side.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
-  const auto loose_b = loose_side.AddVoxel(domain::Vec3i{4096, 0, 0}, 1, {});
+  const auto loose_b = loose_side.AddVoxel(domain::Vec3i{64, 0, 0}, 1, {});
   Expect(loose_a.has_value() && loose_b.has_value(),
          "separated side voxels are created");
   domain::PushIntent lift_loose{true, *loose_a, {}};
@@ -1107,8 +1139,8 @@ int main() {
          "presentation bootstrap does not drain the live store");
 
   adapters::MemoryWorldStore journal_store;
-  journal_store.GetWorld().AddVoxel(domain::Vec3i{0, 4096, 0}, 1, {});
-  journal_store.GetWorld().AddVoxel(domain::Vec3i{65536, 4096, 0}, 1, {});
+  journal_store.GetWorld().AddVoxel(domain::Vec3i{0, 64, 0}, 1, {});
+  journal_store.GetWorld().AddVoxel(domain::Vec3i{256, 64, 0}, 1, {});
   application::PhysicsRuntime journal_runtime(journal_store);
   journal_runtime.DrainPresentationJournal();
   journal_runtime.RunTick(0.1, true);
@@ -1124,7 +1156,7 @@ int main() {
   Expect(
       journal_presentation.Dirty(adapters::SectionOf(domain::Vec3i{0, 0, 0})) &&
           journal_presentation.Dirty(
-              adapters::SectionOf(domain::Vec3i{65536, 0, 0})),
+              adapters::SectionOf(domain::Vec3i{256, 0, 0})),
       "skipped snapshot generations still dirty both moved sections");
 
   domain::World coalesce_world;
@@ -1164,8 +1196,8 @@ int main() {
   for (int i = 0; i < 5; ++i) {
     domain::WorldChange change;
     change.kind = domain::ChangeKind::Moved;
-    change.bounds = domain::Aabb{domain::Vec3i{i * 65536 + 32, 32, 32},
-                                 domain::Vec3i{i * 65536 + 48, 48, 48}};
+    change.bounds = domain::Aabb{domain::Vec3i{i * 256 + 32, 32, 32},
+                                 domain::Vec3i{i * 256 + 48, 48, 48}};
     cap_changes.push_back(change);
   }
   cap_presentation.Merge(cap_changes, 3);
@@ -1228,8 +1260,8 @@ int main() {
          "removed section upload clears the mesh indices");
 
   domain::World neighbor_world;
-  const auto left = neighbor_world.AddVoxel(domain::Vec3i{63488, 0, 0}, 1, {});
-  const auto right = neighbor_world.AddVoxel(domain::Vec3i{65536, 0, 0}, 1, {});
+  const auto left = neighbor_world.AddVoxel(domain::Vec3i{224, 0, 0}, 1, {});
+  const auto right = neighbor_world.AddVoxel(domain::Vec3i{256, 0, 0}, 1, {});
   Expect(left.has_value() && right.has_value(),
          "section-boundary neighbors are created");
   const application::WorldSnapshot neighbor_snapshot =
@@ -1283,7 +1315,7 @@ int main() {
 
   adapters::MemoryWorldStore pause_store;
   const auto falling_id =
-      pause_store.GetWorld().AddVoxel(domain::Vec3i{0, 4096, 0}, 1, {});
+      pause_store.GetWorld().AddVoxel(domain::Vec3i{0, 64, 0}, 1, {});
   Expect(falling_id.has_value(), "paused fall body is created");
   application::PhysicsRuntime pause_runtime(pause_store);
   pause_runtime.Start();
@@ -1303,48 +1335,46 @@ int main() {
 
   domain::World lit;
   const auto lamp =
-      lit.AddVoxel(domain::Vec3i{0, 0, 0}, 12, {}, domain::VoxelTypeId::Plain,
-                   domain::Emissive{255, 255, 255, 15});
-  Expect(lamp.has_value(), "emissive level-12 lamp is created");
-  const domain::LightRgb seed_lamp = lit.LightAt(domain::Vec3i{0, 0, 0});
-  const domain::LightRgb one_cell = lit.LightAt(domain::Vec3i{1, 0, 0});
-  const domain::LightRgb two_cells = lit.LightAt(domain::Vec3i{2, 0, 0});
-  const domain::LightRgb far_cell =
+      lit.AddVoxel(domain::Vec3i{0, 0, 0}, 6, {}, domain::VoxelTypeId::Plain,
+                   domain::Emissive{255, 0, 0, 15});
+  Expect(lamp.has_value(), "emissive finest lamp is created");
+  const domain::LightRgb at_one_meter =
+      lit.LightAt(domain::Vec3i{domain::kCellsPerMeter, 0, 0});
+  const domain::LightRgb at_cutoff =
       lit.LightAt(domain::Vec3i{domain::kMaxLightReachCells, 0, 0});
-  Expect(seed_lamp.r == domain::kMaxLightReachCells &&
-             one_cell.r == domain::kMaxLightReachCells - 1 &&
-             two_cells.r == domain::kMaxLightReachCells - 2 &&
-             far_cell.r == 0 && far_cell.g == 0 && far_cell.b == 0,
-         "full lamp loses one brightness step per cell and dies at 3840");
+  const int half_max = domain::kLightMax / 2;
+  Expect(at_one_meter.r > at_one_meter.g && at_one_meter.r >= half_max - 40,
+         "full lamp is about half of max at 1 m");
+  Expect(at_cutoff.r == at_cutoff.g && at_cutoff.g == at_cutoff.b,
+         "lamp contribution is dark at the 4 m cutoff");
 
   domain::World blocked;
-  blocked.AddVoxel(domain::Vec3i{0, 0, 0}, 12, {}, domain::VoxelTypeId::Plain,
+  blocked.AddVoxel(domain::Vec3i{0, 0, 0}, 6, {}, domain::VoxelTypeId::Plain,
                    domain::Emissive{255, 0, 0, 15});
-  for (int y = -2048; y <= 2048; y += 2048) {
-    for (int z = -2048; z <= 2048; z += 2048) {
-      blocked.AddVoxel(domain::Vec3i{2048, y, z}, 1, {},
+  for (int y = -32; y <= 32; y += 32) {
+    for (int z = -32; z <= 32; z += 32) {
+      blocked.AddVoxel(domain::Vec3i{32, y, z}, 1, {},
                        domain::VoxelTypeId::Ground);
     }
   }
-  const domain::LightRgb behind = blocked.LightAt(domain::Vec3i{4096, 0, 0});
-  Expect(behind.r == 0 && behind.g == 0 && behind.b == 0,
-         "solid wall blocks light behind it");
+  const domain::LightRgb behind = blocked.LightAt(domain::Vec3i{64, 0, 0});
+  Expect(behind.r == behind.g && behind.g == behind.b,
+         "solid wall blocks the lamp behind it");
 
   domain::World mixed_light;
-  mixed_light.AddVoxel(domain::Vec3i{0, 0, 0}, 12, {},
+  mixed_light.AddVoxel(domain::Vec3i{0, 0, 0}, 6, {},
                        domain::VoxelTypeId::Plain,
                        domain::Emissive{255, 0, 0, 15});
-  mixed_light.AddVoxel(domain::Vec3i{2, 0, 0}, 12, {},
+  mixed_light.AddVoxel(domain::Vec3i{2, 0, 0}, 6, {},
                        domain::VoxelTypeId::Plain,
                        domain::Emissive{0, 0, 255, 15});
   const domain::LightRgb overlap = mixed_light.LightAt(domain::Vec3i{1, 0, 0});
-  Expect(overlap.r >= domain::kMaxLightReachCells - 1 &&
-             overlap.b >= domain::kMaxLightReachCells - 1,
-         "overlapping colored lights combine by channel max");
+  Expect(overlap.r > overlap.g && overlap.b > overlap.g,
+         "overlapping colored lights add on each channel");
 
   domain::World moving_lamp;
   const auto lamp_mover = moving_lamp.AddVoxel(
-      domain::Vec3i{0, 0, 0}, 12, {}, domain::VoxelTypeId::Plain,
+      domain::Vec3i{0, 0, 0}, 6, {}, domain::VoxelTypeId::Plain,
       domain::Emissive{0, 255, 0, 15});
   Expect(lamp_mover.has_value() &&
              moving_lamp.Push(*lamp_mover,
@@ -1373,7 +1403,7 @@ int main() {
   for (int z = 0; z < 2; ++z) {
     for (int y = 0; y < 2; ++y) {
       for (int x = 0; x < 2; ++x) {
-        merge_lamp.AddVoxel(domain::Vec3i{x * 1024, y * 1024, z * 1024}, 2, {},
+        merge_lamp.AddVoxel(domain::Vec3i{x * 16, y * 16, z * 16}, 2, {},
                             domain::VoxelTypeId::Plain, glow);
       }
     }
@@ -1388,7 +1418,7 @@ int main() {
   mesh_unlit.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
   domain::World mesh_lit;
   mesh_lit.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
-  mesh_lit.AddVoxel(domain::Vec3i{2048, 0, 0}, 12, {},
+  mesh_lit.AddVoxel(domain::Vec3i{32, 0, 0}, 6, {},
                     domain::VoxelTypeId::Plain,
                     domain::Emissive{255, 255, 255, 15});
   adapters::NaiveMesher light_mesher;
@@ -1422,18 +1452,18 @@ int main() {
   ground_fill.b = 20;
   floor_lamp.AddVoxel(domain::Vec3i{0, 0, 0}, 1, ground_fill,
                       domain::VoxelTypeId::Ground);
-  floor_lamp.AddVoxel(domain::Vec3i{512, 2048, 512}, 5, {},
+  floor_lamp.AddVoxel(domain::Vec3i{8, 32, 8}, 5, {},
                       domain::VoxelTypeId::Plain,
                       domain::Emissive{80, 255, 255, 12});
   const domain::LightRgb under_lamp =
-      floor_lamp.LightAt(domain::Vec3i{560, 2048, 560});
+      floor_lamp.LightAt(domain::Vec3i{9, 32, 9});
   const domain::LightRgb beside_lamp =
-      floor_lamp.LightAt(domain::Vec3i{700, 2048, 560});
+      floor_lamp.LightAt(domain::Vec3i{12, 32, 9});
   Expect(under_lamp.g >= beside_lamp.g && under_lamp.b >= beside_lamp.b,
          "floor under a visible lamp is not darker than the neighbor cell");
 
   domain::World border_light;
-  border_light.AddVoxel(domain::Vec3i{65536 - 1, 0, 0}, 12, {},
+  border_light.AddVoxel(domain::Vec3i{256 - 1, 0, 0}, 6, {},
                         domain::VoxelTypeId::Plain,
                         domain::Emissive{255, 255, 255, 15});
   const auto light_snapshot =

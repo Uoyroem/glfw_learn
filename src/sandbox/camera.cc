@@ -69,12 +69,16 @@ void Camera::Right(float& x, float& y, float& z) const {
 }
 
 void Camera::Rebuild() {
-  const glm::vec3 position(position_[0], position_[1], position_[2]);
+  const float cells = static_cast<float>(domain::kCellsPerMeter);
+  const glm::vec3 position(position_[0] * cells, position_[1] * cells,
+                           position_[2] * cells);
   const glm::vec3 forward(forward_[0], forward_[1], forward_[2]);
   const glm::mat4 view = glm::lookAt(position, position + forward,
                                     glm::vec3(0.0f, 1.0f, 0.0f));
-  const glm::mat4 projection =
-      glm::perspective(glm::radians(60.0f), aspect_, 1.0f, 200000.0f);
+  const glm::mat4 projection = glm::perspective(
+      glm::radians(60.0f), aspect_,
+      static_cast<float>(domain::kCameraNearMeters) * cells,
+      static_cast<float>(domain::kCameraFarMeters) * cells);
   const glm::mat4 vp = projection * view;
   const float* values = glm::value_ptr(vp);
   std::copy(values, values + 16, view_projection_.m);

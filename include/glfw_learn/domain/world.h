@@ -57,6 +57,7 @@ class World {
   void IndexErase(VoxelId id, const Aabb& box);
   void CollectOverlapping(const Aabb& box, std::vector<VoxelId>& ids) const;
   void NoteLightChange(Aabb bounds);
+  int ApplyImpactEnergy(VoxelId id, double energy, int depth_left);
 
   VoxelId next_id_ = 1;
   EditGrid grid_{};
@@ -69,9 +70,10 @@ class World {
   std::unique_ptr<Impl> impl_;
 };
 
-// Samples received light at one level-12 cell from emissive voxels.
-// The field is not stored per cell: brightness falls by 1 for each cell of
-// distance, and a solid voxel on the ray blocks that lamp.
+// Samples received light at one grid cell from lamps and the sun.
+// The field is not stored per cell: lamps fall with 1/r^2 in meters, the sun
+// is directional with constant irradiance, and a solid voxel on the shared
+// occlusion ray blocks that source.
 class LightSampler {
  public:
   explicit LightSampler(const std::vector<Voxel>& voxels);
@@ -80,6 +82,7 @@ class LightSampler {
 
  private:
   const Voxel* OccupantAt(Vec3i cell) const;
+  bool Occluded(Vec3i from, Vec3i to, VoxelId ignore_a, VoxelId ignore_b) const;
   LightRgb Compute(Vec3i cell) const;
 
   std::vector<Voxel> voxels_;
