@@ -1,13 +1,14 @@
 ---
-description: Правила воксельного прототипа glfw_learn
+description: Always-on rules for the glfw_learn voxel prototype
 alwaysApply: true
 ---
 
-Перед правкой мира, физики, ввода, рендера или Android прочитай `AGENTS.md`.
-
-- Домен не знает GLFW, Android, OpenGL и Vulkan. Новую платформу добавляй адаптером.
-- Сетка имеет разрешение `kGridResolution` 4096, шаг движения `kGridStep` равен 1. Уровень 1 даёт size 2, больший size — меньший воксель.
-- Толчок игрока идёт по горизонтали камеры, включая диагональ. Движение остаётся шагом сетки по одной оси.
-- На Android нельзя бесконечно ждать Vulkan, снимок физики или mesh worker и нельзя выходить из цикла из-за `VK_SUBOPTIMAL_KHR`.
-- ImGui пока не подключать.
-- Если правило меняется, обнови `AGENTS.md`.
+- Domain does not know GLFW, Android, OpenGL, or Vulkan. Add a new platform as an adapter. Do not pull it into `World`.
+- EnTT may be included only in domain `.cc` files and internal domain headers. Public `world.h` does not expose the registry.
+- Grid resolution is `kGridResolution` 4096. Move step `kGridStep` is 1. Level 1 gives size 2. A larger size is a smaller voxel.
+- Player push follows camera horizontal, including diagonal. Movement stays a grid step on one axis.
+- After the physics worker starts, the main thread does not call `GetWorld()`, `DrainChanges()`, `StepPhysics`, `Push`, `Impact`, `Split`, `Merge`, or `SetFace`.
+- Do not add ImGui yet.
+- On Android, never wait forever for Vulkan, a physics snapshot, or the mesh worker, and do not leave the loop because of `VK_SUBOPTIMAL_KHR`.
+- Before changing world, physics, input, render, or Android, read the matching file under `docs/agent/`.
+- If an invariant changes, update the matching `docs/agent/` file. If an always-on ban changed, also update `AGENTS.md` and this rule.

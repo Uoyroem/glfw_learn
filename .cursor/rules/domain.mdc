@@ -1,0 +1,20 @@
+---
+description: Domain grid, light, and physics invariants
+globs: include/glfw_learn/domain/**,src/domain/**,tests/**
+alwaysApply: false
+---
+
+Read `docs/agent/grid-and-light.md` and `docs/agent/physics.md` before changing domain code or domain tests.
+
+- Domain does not know GLFW, Android, OpenGL, Vulkan, or GPU buffer size.
+- EnTT stays in domain `.cc` files and internal domain headers. Public `world.h` does not expose the registry.
+- Grid resolution is `kGridResolution` 4096. `kGridStep` is 1. Level 1 gives size 2. Extent is `kGridResolution / size`. A larger size is a smaller voxel.
+- Raise the size cap only through `kMaxVoxelSize`. Placement requires the origin to be aligned to the voxel extent. Movement is a grid step.
+- A neighbor covers only its own rectangle on a face, even after a one-cell shift that is no longer aligned to the voxel extent.
+- Light lives on the level-12 grid. `kLightStepCells` is 1. `SampleLight` computes brightness at the query point. A foreign solid voxel on the ray occludes the lamp.
+- A voxel moves only by a grid step on one axis. Hold-to-push accumulates speed; a step happens when the remainder reaches `kGridStep`.
+- `ground` is static. `World::Push` cancels the step if the target or a neighbor in the chain is static.
+- `World::Split` requires `Splittable` and refuses when `kMaxVoxelCount` is exhausted. The finest voxel, size 4096, does not split further.
+- `World::Merge` accepts exactly one gap-free octet of the same size and type. Merge does not run itself every frame. Size 2 does not merge further.
+- Overlap uses the spatial hash with cell `kOverlapCell`. Do not restore a full scan of every voxel on each physics step.
+- Later world mechanics belong in domain, not in the frame loop.
