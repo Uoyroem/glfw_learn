@@ -39,6 +39,7 @@ add_library(glfw_learn SHARED
   domain/world.cc
   domain/systems.cc
   domain/light.cc
+  domain/light_cache.cc
   application/usecases.cc
   application/fixed_step.cc
   application/push_machine.cc

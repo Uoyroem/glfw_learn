@@ -1,5 +1,6 @@
 #include "glfw_learn/application/mesh_runtime.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace glfw_learn::application {
@@ -16,6 +17,7 @@ void MeshRuntime::Start() {
   }
   stop_ = false;
   started_ = true;
+  mesher_.StartSamplePool();
   worker_ = std::thread([this] { WorkerLoop(); });
 }
 
@@ -31,6 +33,7 @@ void MeshRuntime::Stop() {
   if (worker_.joinable()) {
     worker_.join();
   }
+  mesher_.StopSamplePool();
   std::lock_guard<std::mutex> lock(mutex_);
   started_ = false;
   stop_ = false;
@@ -77,14 +80,41 @@ bool MeshRuntime::Busy(SectionId id) const {
   return in_flight_.count(id) != 0;
 }
 
-MeshResult MeshRuntime::Build(const Job& job) const {
+MeshResult MeshRuntime::Build(const Job& job) {
   MeshResult result;
   result.id = job.id;
   result.generation = job.generation;
+  mesher_.PrepareSnapshot(job.snapshot->voxels, job.generation);
   const std::vector<domain::Voxel> section_voxels = VoxelsForSectionMesh(
       job.snapshot->voxels, sections_.SnapshotBounds(job.id));
-  result.mesh = mesher_.Build(job.id, section_voxels);
+  result.mesh = mesher_.Build(job.id, section_voxels, job.generation);
   return result;
+}
+
+bool MeshRuntime::TakeOldestJob(Job& job) {
+  if (jobs_.empty()) {
+    return false;
+  }
+  std::uint64_t oldest = jobs_.front().generation;
+  std::queue<Job> scan = jobs_;
+  while (!scan.empty()) {
+    oldest = std::min(oldest, scan.front().generation);
+    scan.pop();
+  }
+  std::queue<Job> kept;
+  bool taken = false;
+  while (!jobs_.empty()) {
+    Job next = std::move(jobs_.front());
+    jobs_.pop();
+    if (!taken && next.generation == oldest) {
+      job = std::move(next);
+      taken = true;
+      continue;
+    }
+    kept.push(std::move(next));
+  }
+  jobs_ = std::move(kept);
+  return taken;
 }
 
 void MeshRuntime::WorkerLoop() {
@@ -96,8 +126,9 @@ void MeshRuntime::WorkerLoop() {
       if (stop_) {
         return;
       }
-      job = std::move(jobs_.front());
-      jobs_.pop();
+      if (!TakeOldestJob(job)) {
+        continue;
+      }
     }
 
     MeshResult result = Build(job);

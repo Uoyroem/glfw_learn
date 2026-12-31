@@ -9,6 +9,21 @@
 
 namespace glfw_learn::domain {
 
+struct LampSourceSample {
+  VoxelId id = 0;
+  bool occluded = false;
+  bool seed_touch = false;
+  LightRgb contribution{};
+};
+
+struct CellLightSources {
+  VoxelId occupant = 0;
+  LightRgb seed{};
+  bool sun_open = false;
+  std::vector<LampSourceSample> lamps;
+  LightRgb combined{};
+};
+
 class World {
  public:
   World();
@@ -79,9 +94,13 @@ class LightSampler {
   explicit LightSampler(const std::vector<Voxel>& voxels);
 
   LightRgb At(Vec3i cell) const;
+  CellLightSources ComputeSources(Vec3i cell) const;
+  LightRgb ComputeLamp(Vec3i cell, VoxelId lamp_id, bool& occluded,
+                       bool& seed_touch) const;
+  bool ComputeSunOpen(Vec3i cell) const;
+  const Voxel* OccupantAt(Vec3i cell) const;
 
  private:
-  const Voxel* OccupantAt(Vec3i cell) const;
   bool Occluded(Vec3i from, Vec3i to, VoxelId ignore_a, VoxelId ignore_b) const;
   LightRgb Compute(Vec3i cell) const;
 

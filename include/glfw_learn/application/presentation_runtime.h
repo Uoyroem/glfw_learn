@@ -43,6 +43,7 @@ class PresentationRuntime {
     bool mesh_ready = false;
     bool structural = false;
     SectionMesh ready_mesh;
+    SectionMesh gpu_mesh;
   };
 
   std::vector<SectionId> OrderedDirty() const;

@@ -10,7 +10,7 @@ Read `docs/agent/architecture.md` and `docs/agent/grid-and-light.md` before chan
 - An adapter section is scaled with the grid. It is not the voxel size.
 - Mesh and face culling work in grid units. A neighbor covers only its own rectangle on a face, including after a one-cell shift.
 - The mesher samples light at the corners of a visible face and colors each vertex separately. If corners differ, the face is split, but no deeper than 16×16 samples. One quad stays when corner light is the same.
-- Dirty sections accumulate between frames. The mesh worker builds a CPU mesh from the latest snapshot. The main thread does not wait for the worker and, after a successful fence, uploads at most 4 ready meshes.
+- Dirty sections accumulate between frames. The mesh worker builds a CPU mesh from the latest snapshot. The main thread does not wait for the worker and, after a successful fence, uploads at most 4 ready meshes. A rebuilt mesh that is byte-identical to the GPU mesh skips upload.
 - A section stays dirty until the GPU has the mesh of the target generation. A ready mesh is uploaded even if the snapshot is already newer.
 - Until a newer ready mesh exists, the previous GPU cache is drawn. The first demo-world snapshot is built and uploaded in full before the mesh worker starts. Launch polls the host during that first upload.
 - Vulkan `Upload` does not call `vkDeviceWaitIdle`. Old buffers are destroyed after the next successful fence. OpenGL upload stays on the frame thread.

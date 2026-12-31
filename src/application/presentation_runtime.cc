@@ -12,6 +12,22 @@ bool IsStructural(domain::ChangeKind kind) {
          kind == domain::ChangeKind::LightUpdated;
 }
 
+bool SameMesh(const application::SectionMesh& a,
+              const application::SectionMesh& b) {
+  if (a.indices != b.indices || a.vertices.size() != b.vertices.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < a.vertices.size(); ++i) {
+    const application::MeshVertex& left = a.vertices[i];
+    const application::MeshVertex& right = b.vertices[i];
+    if (left.x != right.x || left.y != right.y || left.z != right.z ||
+        left.r != right.r || left.g != right.g || left.b != right.b) {
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 PresentationRuntime::PresentationRuntime(ISectionIndex& sections,
@@ -85,10 +101,14 @@ void PresentationRuntime::Bootstrap(const WorldSnapshot& snapshot,
     if (pump) {
       pump();
     }
+    mesher_.PrepareSnapshot(snapshot.voxels, snapshot.generation);
     const std::vector<domain::Voxel> section_voxels =
         VoxelsForSectionMesh(snapshot.voxels, sections_.SnapshotBounds(id));
-    gpu_.Upload(id, mesher_.Build(id, section_voxels));
+    SectionMesh built =
+        mesher_.Build(id, section_voxels, snapshot.generation);
+    gpu_.Upload(id, built);
     SectionState& state = states_[id];
+    state.gpu_mesh = std::move(built);
     state.gpu_generation = snapshot.generation;
     state.mesh_pending = false;
     state.mesh_ready = false;
@@ -173,7 +193,10 @@ int PresentationRuntime::UploadReady(int limit) {
     if (!state.mesh_ready || state.ready_generation <= state.gpu_generation) {
       continue;
     }
-    gpu_.Upload(id, state.ready_mesh);
+    if (!SameMesh(state.gpu_mesh, state.ready_mesh)) {
+      gpu_.Upload(id, state.ready_mesh);
+      state.gpu_mesh = state.ready_mesh;
+    }
     state.gpu_generation = state.ready_generation;
     state.mesh_ready = false;
     state.ready_mesh = {};

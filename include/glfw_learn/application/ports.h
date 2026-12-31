@@ -86,8 +86,17 @@ class ISectionIndex {
 class IMesher {
  public:
   virtual ~IMesher() = default;
-  virtual SectionMesh Build(
-      SectionId id, const std::vector<domain::Voxel>& snapshot) const = 0;
+  virtual void PrepareSnapshot(const std::vector<domain::Voxel>& voxels,
+                               std::uint64_t generation) {
+    (void)voxels;
+    (void)generation;
+  }
+  virtual void StartSamplePool() {}
+  virtual void StopSamplePool() {}
+  virtual void SetCacheReadOnly(bool read_only) { (void)read_only; }
+  virtual SectionMesh Build(SectionId id,
+                            const std::vector<domain::Voxel>& snapshot,
+                            std::uint64_t generation = 0) = 0;
 };
 
 class IGpuCache {

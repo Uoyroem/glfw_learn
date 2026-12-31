@@ -48,7 +48,8 @@ class MeshRuntime {
   };
 
   void WorkerLoop();
-  MeshResult Build(const Job& job) const;
+  MeshResult Build(const Job& job);
+  bool TakeOldestJob(Job& job);
 
   ISectionIndex& sections_;
   IMesher& mesher_;
