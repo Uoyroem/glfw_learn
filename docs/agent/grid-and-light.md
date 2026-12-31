@@ -14,5 +14,6 @@
 - Light uses one shared occlusion ray for lamps and the sun. Flood fill is not used.
 - A lamp uses inverse-square falloff. Distance is in meters, cutoff is 4 m, minimum distance is 0.25 m. Intensity is half of max at 1 m. Ambient is 0.05 of that intensity. The lamp is dark at the cutoff.
 - The sun is directional with constant irradiance.
-- `SampleLight` computes received light at the query cell. A foreign solid voxel on the ray occludes the source. A world change writes `LightUpdated` and rebuilds sections inside the lamp cutoff.
+- `SampleLight` computes received light at the query cell. A foreign solid voxel on the ray occludes the source. Occlusion walks the overlap hash along the ray, not every cell of a 50 m sun query.
+- A world change writes `LightUpdated`. Dirty bounds cover the lamp cutoff and the sun-shadow extrusion opposite the sun for `kSunRayMeters`. Presentation rebuilds sections that still have a voxel origin or an existing GPU mesh. Empty halo sections stay out of the first upload.
 - The mesher samples light at the corners of a visible face and colors each vertex separately. If the corners differ, the face is split, but no deeper than 16×16 samples. One quad stays when the corner light is the same.

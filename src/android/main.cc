@@ -98,6 +98,7 @@ extern "C" void android_main(android_app* app) {
         glfw_learn::adapters::SectionIndex sections;
         glfw_learn::adapters::NaiveMesher mesher;
         __android_log_print(ANDROID_LOG_INFO, "glfw_learn", "session start");
+        host.PollEvents();
         glfw_learn::sandbox::RunSession(store, sections, mesher, *gpu, *gpu,
                                         host);
         gpu.reset();

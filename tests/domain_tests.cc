@@ -1123,9 +1123,21 @@ int main() {
                                                      sync_gpu);
   const application::WorldSnapshot published =
       application::CaptureWorldSnapshot(sync_store.GetWorld(), 1);
-  sync_presentation.Bootstrap(published);
-  Expect(sync_gpu.uploads > application::kMaxUploadsPerFrame,
-         "bootstrap uploads every demo section without the frame cap");
+  int bootstrap_pumps = 0;
+  const auto bootstrap_started = std::chrono::steady_clock::now();
+  sync_presentation.Bootstrap(published, [&] { ++bootstrap_pumps; });
+  const auto bootstrap_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() -
+                                bootstrap_started)
+                                .count();
+  std::cout << "demo bootstrap mesh " << bootstrap_ms << " ms, uploads "
+            << sync_gpu.uploads << '\n';
+  Expect(bootstrap_pumps > 1, "bootstrap pumps the host during the first mesh");
+  Expect(sync_gpu.uploads > 0, "bootstrap uploads occupied demo sections");
+  Expect(sync_gpu.uploads < 20,
+         "bootstrap skips empty halo sections from the first snapshot");
+  Expect(bootstrap_ms < 2000,
+         "demo first mesh finishes well under the 5 s launch budget");
   Expect(sync_presentation.DirtyCount() == 0,
          "bootstrap clears dirty sections after uploading them");
   domain::FaceProps snapshot_paint;
@@ -1483,6 +1495,98 @@ int main() {
   }
   Expect(saw_light_update && saw_left_section && saw_right_section,
          "light update near a section border dirties both sections");
+
+  domain::World open_sun;
+  open_sun.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {}, domain::VoxelTypeId::Ground);
+  const domain::LightRgb open_sky = open_sun.LightAt(domain::Vec3i{16, 32, 16});
+  domain::World shaded_sun;
+  shaded_sun.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {},
+                      domain::VoxelTypeId::Ground);
+  shaded_sun.AddVoxel(domain::Vec3i{0, 64, 0}, 1, {});
+  const domain::LightRgb under_roof =
+      shaded_sun.LightAt(domain::Vec3i{16, 32, 16});
+  Expect(open_sky.r > under_roof.r && open_sky.g > under_roof.g,
+         "a solid voxel toward the sun blocks directional sunlight");
+
+  domain::World sun_shadow;
+  const domain::Vec3i shadow_origin{-288, 0, -192};
+  Expect(sun_shadow.AddVoxel(shadow_origin, 1, {}, domain::VoxelTypeId::Ground)
+             .has_value(),
+         "sun-shadow receiver is created");
+  sun_shadow.DrainChanges();
+  Expect(sun_shadow.AddVoxel(domain::Vec3i{0, 768, 0}, 1, {}).has_value(),
+         "sun-shadow caster is created more than 4 m away");
+  const auto sun_snapshot = application::CaptureWorldSnapshot(sun_shadow, 1);
+  adapters::SectionIndex sun_sections;
+  const auto sun_dirty_ids = sun_sections.DirtySections(sun_snapshot.changes);
+  const application::SectionId shadow_section =
+      adapters::SectionOf(shadow_origin);
+  bool saw_shadow_section = false;
+  for (const application::SectionId id : sun_dirty_ids) {
+    saw_shadow_section = saw_shadow_section || id == shadow_section;
+  }
+  Expect(saw_shadow_section,
+         "a world change dirties sections whose sun occlusion can change");
+
+  adapters::MemoryWorldStore time_store;
+  application::CreateDemoWorld(time_store).Execute();
+  const auto time_snapshot =
+      application::CaptureWorldSnapshot(time_store.GetWorld(), 1);
+  adapters::SectionIndex time_sections;
+  adapters::NaiveMesher time_mesher;
+  const auto sample_started = std::chrono::steady_clock::now();
+  domain::LightSampler sampler(time_snapshot.voxels);
+  int lit_samples = 0;
+  for (int i = 0; i < 16384; ++i) {
+    const domain::LightRgb sample =
+        sampler.At(domain::Vec3i{i % 128, 32, (i / 128) % 128});
+    lit_samples += sample.r + sample.g + sample.b > 0 ? 1 : 0;
+  }
+  const auto sample_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::steady_clock::now() - sample_started)
+                             .count();
+  std::cout << "16384 light samples " << sample_ms << " ms\n";
+  Expect(lit_samples > 0, "floor light samples receive sun or lamp light");
+  Expect(sample_ms < 500, "16384 light samples stay cheap enough to mesh");
+
+  const auto mesh_started = std::chrono::steady_clock::now();
+  int meshed = 0;
+  for (int z = 0; z <= 1; ++z) {
+    for (int x = 0; x <= 1; ++x) {
+      const application::SectionId id{x, 0, z};
+      const auto mesh = time_mesher.Build(
+          id, application::VoxelsForSectionMesh(
+                  time_snapshot.voxels, time_sections.SnapshotBounds(id)));
+      meshed += mesh.indices.empty() ? 0 : 1;
+    }
+  }
+  const auto mesh_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - mesh_started)
+                           .count();
+  std::cout << "occupied demo first mesh " << mesh_ms << " ms\n";
+  Expect(meshed == 4, "demo occupies four presentation sections");
+  Expect(mesh_ms < 2000,
+         "occupied demo sections mesh well under the 5 s launch budget");
+
+  adapters::MemoryWorldStore dirty_store;
+  application::CreateDemoWorld(dirty_store).Execute();
+  const auto dirty_snapshot =
+      application::CaptureWorldSnapshot(dirty_store.GetWorld(), 1);
+  adapters::SectionIndex dirty_sections;
+  adapters::NaiveMesher dirty_mesher;
+  CountingGpu dirty_gpu;
+  application::PresentationRuntime dirty_presentation(
+      dirty_sections, dirty_mesher, dirty_gpu);
+  dirty_presentation.Merge(dirty_snapshot.changes, dirty_snapshot.generation,
+                           &dirty_snapshot.voxels);
+  std::cout << "first snapshot dirty sections " << dirty_presentation.DirtyCount()
+            << '\n';
+  Expect(dirty_presentation.DirtyCount() > 0 &&
+             dirty_presentation.DirtyCount() < 20,
+         "first snapshot dirties occupied sections, not the empty halo");
+  Expect(dirty_presentation.Dirty(application::SectionId{0, 0, 0}) &&
+             dirty_presentation.Dirty(application::SectionId{1, 0, 1}),
+         "first snapshot still dirties occupied demo sections");
 
   if (failures != 0) {
     std::cerr << failures << " checks failed\n";

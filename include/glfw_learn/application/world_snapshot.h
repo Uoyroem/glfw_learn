@@ -27,6 +27,16 @@ inline std::vector<domain::Voxel> VoxelsOverlapping(
   return found;
 }
 
+// Face culling needs the neighbor halo. Lighting also needs lamps in the
+// cutoff and occluders along the sun ray.
+inline std::vector<domain::Voxel> VoxelsForSectionMesh(
+    const std::vector<domain::Voxel>& voxels,
+    const domain::Aabb& snapshot_bounds) {
+  return VoxelsOverlapping(
+      voxels, domain::Union(snapshot_bounds,
+                            domain::LightQueryBounds(snapshot_bounds)));
+}
+
 // Owner-only: copies voxels and drains the journal once.
 WorldSnapshot CaptureWorldSnapshot(domain::World& world,
                                    std::uint64_t generation);

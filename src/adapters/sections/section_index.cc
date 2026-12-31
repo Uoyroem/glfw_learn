@@ -83,4 +83,8 @@ domain::Aabb SectionIndex::SnapshotBounds(application::SectionId id) const {
   return bounds;
 }
 
+application::SectionId SectionIndex::SectionOf(domain::Vec3i point) const {
+  return adapters::SectionOf(point);
+}
+
 }  // namespace glfw_learn::adapters

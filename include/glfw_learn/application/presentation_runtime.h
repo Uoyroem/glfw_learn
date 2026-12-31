@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
@@ -18,9 +19,11 @@ class PresentationRuntime {
  public:
   PresentationRuntime(ISectionIndex& sections, IMesher& mesher, IGpuCache& gpu);
 
-  void Bootstrap(const WorldSnapshot& snapshot);
+  void Bootstrap(const WorldSnapshot& snapshot,
+                 const std::function<void()>& pump = {});
   void Merge(const std::vector<domain::WorldChange>& journal,
-             std::uint64_t generation);
+             std::uint64_t generation,
+             const std::vector<domain::Voxel>* voxels = nullptr);
   void Dispatch(MeshRuntime& mesh,
                 const std::shared_ptr<const WorldSnapshot>& snapshot);
   void Collect(MeshRuntime& mesh);
@@ -44,6 +47,8 @@ class PresentationRuntime {
 
   std::vector<SectionId> OrderedDirty() const;
   void MarkDirty(SectionId id, std::uint64_t generation, bool structural);
+  bool NeedsRebuild(SectionId id,
+                    const std::vector<domain::Voxel>* voxels) const;
 
   ISectionIndex& sections_;
   IMesher& mesher_;
