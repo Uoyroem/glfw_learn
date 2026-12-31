@@ -16,7 +16,7 @@ Domain does not know GLFW, Android, OpenGL, Vulkan, or GPU buffer size. Add a ne
 
 EnTT may be included only in domain `.cc` files and internal domain headers. Public `world.h` does not expose the registry.
 
-The menu lives in the `ui` layer. That layer does not know GLFW or Android: it receives screen size and a pointer, and returns `HudRect`s. OpenGL and Vulkan only draw that list.
+The menu lives in the `ui` layer. That layer does not know GLFW or Android: it receives screen size and a pointer, and returns `HudRect`s. OpenGL and Vulkan only draw that list. Settings values live in `ui`. Domain does not know the menu, settings, or FPS.
 
 An adapter section is 4 m and converts with the grid. It is not the voxel size.
 

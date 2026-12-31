@@ -53,11 +53,15 @@ add_library(glfw_learn SHARED
   adapters/platform/touch_controls.cc
   ui/menu.cc
   ui/font.cc
+  ui/draw.cc
+  ui/icon.cc
+  ui/widgets.cc
   adapters/render/vulkan_section_cache.cc
   android/android_surface.cc
   android/android_host.cc
   android/main.cc
   sandbox/camera.cc
+  sandbox/fps_meter.cc
   sandbox/session.cc
   "${ANDROID_NDK}/sources/android/native_app_glue/android_native_app_glue.c")
 

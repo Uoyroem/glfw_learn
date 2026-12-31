@@ -18,6 +18,7 @@ class GlfwWindow {
   GlfwWindow& operator=(const GlfwWindow&) = delete;
 
   bool ShouldClose() const;
+  void RequestClose();
   void PollEvents() const;
   bool KeyPressed(int key) const;
   bool MousePressed(int button) const;

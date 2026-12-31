@@ -21,6 +21,7 @@ class PresentationRuntime {
 
   void Bootstrap(const WorldSnapshot& snapshot,
                  const std::function<void()>& pump = {});
+  void InvalidateMeshes(const WorldSnapshot& snapshot);
   void Merge(const std::vector<domain::WorldChange>& journal,
              std::uint64_t generation,
              const std::vector<domain::Voxel>* voxels = nullptr);
@@ -32,13 +33,17 @@ class PresentationRuntime {
   bool Dirty(SectionId id) const;
   std::size_t DirtyCount() const;
   std::uint64_t TargetGeneration(SectionId id) const;
-  void AcceptReady(SectionId id, std::uint64_t generation, SectionMesh mesh);
+  void AcceptReady(SectionId id, std::uint64_t generation, SectionMesh mesh,
+                   std::uint64_t epoch = 0);
 
  private:
   struct SectionState {
     std::uint64_t target_generation = 0;
     std::uint64_t ready_generation = 0;
     std::uint64_t gpu_generation = 0;
+    std::uint64_t target_epoch = 0;
+    std::uint64_t ready_epoch = 0;
+    std::uint64_t gpu_epoch = 0;
     bool mesh_pending = false;
     bool mesh_ready = false;
     bool structural = false;
@@ -57,6 +62,7 @@ class PresentationRuntime {
   std::unordered_map<SectionId, SectionState, SectionIdHash> states_;
   std::unordered_set<SectionId, SectionIdHash> dirty_;
   std::uint64_t last_merged_generation_ = 0;
+  std::uint64_t mesh_epoch_ = 0;
 };
 
 }  // namespace glfw_learn::application

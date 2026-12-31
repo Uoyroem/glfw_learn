@@ -48,7 +48,8 @@ bool MeshRuntime::HasLiveThread() const {
 }
 
 void MeshRuntime::Submit(std::shared_ptr<const WorldSnapshot> snapshot,
-                         SectionId id, std::uint64_t generation) {
+                         SectionId id, std::uint64_t generation,
+                         std::uint64_t epoch) {
   if (!snapshot) {
     return;
   }
@@ -56,6 +57,7 @@ void MeshRuntime::Submit(std::shared_ptr<const WorldSnapshot> snapshot,
   job.snapshot = std::move(snapshot);
   job.id = id;
   job.generation = generation;
+  job.epoch = epoch;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (in_flight_.count(id) != 0) {
@@ -84,6 +86,7 @@ MeshResult MeshRuntime::Build(const Job& job) {
   MeshResult result;
   result.id = job.id;
   result.generation = job.generation;
+  result.epoch = job.epoch;
   mesher_.PrepareSnapshot(job.snapshot->voxels, job.generation);
   const std::vector<domain::Voxel> section_voxels = VoxelsForSectionMesh(
       job.snapshot->voxels, sections_.SnapshotBounds(job.id));

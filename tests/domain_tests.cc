@@ -21,7 +21,9 @@
 #include "glfw_learn/application/world_snapshot.h"
 #include "glfw_learn/domain/light_cache.h"
 #include "glfw_learn/domain/world.h"
+#include "glfw_learn/sandbox/fps_meter.h"
 #include "glfw_learn/sandbox/push_direction.h"
+#include "glfw_learn/ui/font.h"
 #include "glfw_learn/ui/menu.h"
 
 namespace {
@@ -710,26 +712,141 @@ int main() {
   Expect(touch.Consume().impact_force == 0,
          "released impact button stops striking");
 
+  std::vector<application::HudRect> font_rects;
+  ui::AppendText(font_rects, "НАСТРОЙКИ", 0, 0, 2.0f, 200.0f, 80.0f, 1, 1, 1, 1);
+  Expect(ui::TextWidth("НАСТРОЙКИ", 2.0f) > 0.0f && !font_rects.empty(),
+         "font draws НАСТРОЙКИ");
+  font_rects.clear();
+  ui::AppendText(font_rects, "ВЫЙТИ", 0, 0, 2.0f, 200.0f, 80.0f, 1, 1, 1, 1);
+  Expect(ui::TextWidth("ВЫЙТИ", 2.0f) > 0.0f && !font_rects.empty(),
+         "font draws ВЫЙТИ");
+  font_rects.clear();
+  ui::AppendText(font_rects, "СКОРОСТЬ", 0, 0, 2.0f, 200.0f, 80.0f, 1, 1, 1, 1);
+  Expect(ui::TextWidth("СКОРОСТЬ", 2.0f) > 0.0f && !font_rects.empty(),
+         "font draws СКОРОСТЬ");
+  font_rects.clear();
+  ui::AppendText(font_rects, "КАЧЕСТВО", 0, 0, 2.0f, 200.0f, 80.0f, 1, 1, 1, 1);
+  Expect(ui::TextWidth("КАЧЕСТВО", 2.0f) > 0.0f && !font_rects.empty(),
+         "font draws КАЧЕСТВО");
+  font_rects.clear();
+  ui::AppendText(font_rects, "ПОКАЗАТЬ FPS", 0, 0, 2.0f, 400.0f, 80.0f, 1, 1, 1,
+                 1);
+  Expect(ui::TextWidth("ПОКАЗАТЬ FPS", 2.0f) > 0.0f && !font_rects.empty(),
+         "font draws ПОКАЗАТЬ FPS");
+  font_rects.clear();
+  ui::AppendText(font_rects, "FPS 60", 0, 0, 2.0f, 200.0f, 80.0f, 1, 1, 1, 1);
+  Expect(ui::TextWidth("FPS 60", 2.0f) > 0.0f && !font_rects.empty(),
+         "font draws FPS 60");
+  font_rects.clear();
+  ui::AppendText(font_rects, "0", 0, 0, 2.0f, 40.0f, 40.0f, 1, 1, 1, 1);
+  Expect(!font_rects.empty(), "font draws digit 0");
+  font_rects.clear();
+  ui::AppendText(font_rects, "8", 0, 0, 2.0f, 40.0f, 40.0f, 1, 1, 1, 1);
+  Expect(!font_rects.empty(), "font draws digit 8");
+  font_rects.clear();
+  ui::AppendText(font_rects, "ЙК", 0, 0, 2.0f, 80.0f, 40.0f, 1, 1, 1, 1);
+  Expect(!font_rects.empty(), "font draws letters that the 5x7 subset skipped");
+
   ui::Menu menu;
   menu.Resize(1000.0f, 500.0f);
+  menu.SetFps(60);
   Expect(!menu.Open(), "menu starts closed");
-  Expect(menu.Draw().size() > 4,
-         "closed menu still draws its button and label");
+  Expect(menu.CurrentSettings().show_fps, "FPS starts visible");
+  Expect(menu.Draw().size() > 4, "closed menu draws the icon and FPS");
   const float menu_x = (ui::kMenuButtonX + ui::kMenuButtonW * 0.5f) * 1000.0f;
   const float menu_y = (ui::kMenuButtonY + ui::kMenuButtonH * 0.5f) * 500.0f;
+  Expect(!menu.BlocksPointer(10.0f, 10.0f),
+         "closed menu leaves the playfield free");
+  Expect(menu.BlocksPointer(menu_x, menu_y),
+         "closed menu blocks the icon button");
   Expect(
       menu.Pointer(menu_x, menu_y, true) == ui::MenuAction::None && menu.Open(),
       "menu button opens the menu");
   Expect(menu.BlocksPointer(10.0f, 10.0f),
          "open menu blocks the rest of the screen");
-  const float split_x = 0.50f * 1000.0f;
-  const float split_y = (0.36f + 0.045f) * 500.0f;
-  Expect(menu.Pointer(split_x, split_y, true) == ui::MenuAction::Split,
-         "split button returns the split action");
-  const float close_y = (0.60f + 0.045f) * 500.0f;
-  Expect(menu.Pointer(split_x, close_y, true) == ui::MenuAction::Close &&
+  const float pause_x = 0.50f * 1000.0f;
+  const float old_split_y = (0.36f + 0.05f) * 500.0f;
+  Expect(menu.Pointer(pause_x, old_split_y, true) == ui::MenuAction::Close &&
              !menu.Open(),
-         "continue closes the menu");
+         "continue sits where split used to and closes the menu");
+  menu.Pointer(menu_x, menu_y, true);
+  const float settings_y = (0.50f + 0.05f) * 500.0f;
+  Expect(menu.Pointer(pause_x, settings_y, true) == ui::MenuAction::OpenSettings &&
+             menu.Open() && menu.Screen() == ui::MenuScreen::Settings,
+         "settings opens the settings screen and keeps the menu");
+  const float back_y = (0.82f + 0.045f) * 500.0f;
+  Expect(menu.Pointer(pause_x, back_y, true) == ui::MenuAction::Back &&
+             menu.Screen() == ui::MenuScreen::Pause,
+         "back from settings returns to pause");
+  const float exit_y = (0.64f + 0.05f) * 500.0f;
+  Expect(menu.Pointer(pause_x, exit_y, true) == ui::MenuAction::Exit,
+         "exit returns the exit action");
+  menu.SetOpen(true);
+  menu.Pointer(pause_x, settings_y, true);
+  const float lighting_x = 0.50f * 1000.0f;
+  const float lighting_y = (0.18f + 0.08f * 0.75f + 0.04f) * 500.0f;
+  Expect(menu.Pointer(lighting_x, lighting_y, true) ==
+                 ui::MenuAction::SettingsChanged &&
+             !menu.CurrentSettings().lighting_grid,
+         "lighting toggle turns grid lighting off");
+  const float quality_y =
+      (0.18f + 0.08f * 0.75f + 0.08f * 1.08f + 0.04f) * 500.0f;
+  const float quality_minus_x = 0.642f * 1000.0f;
+  const bool fps_before_hidden = menu.CurrentSettings().show_fps;
+  menu.Pointer(quality_minus_x, quality_y, true);
+  Expect(menu.CurrentSettings().light_quality == 16,
+         "quality stepper is hidden while lighting is off");
+  if (menu.CurrentSettings().show_fps != fps_before_hidden) {
+    menu.Pointer(lighting_x, quality_y, true);
+  }
+  menu.Pointer(lighting_x, lighting_y, true);
+  Expect(menu.CurrentSettings().lighting_grid, "lighting toggle turns grid on");
+  Expect(menu.CurrentSettings().light_quality == 16, "quality starts at 16");
+  Expect(menu.Pointer(quality_minus_x, quality_y, true) ==
+                 ui::MenuAction::SettingsChanged &&
+             menu.CurrentSettings().light_quality == 8,
+         "quality stepper moves from 16 to 8");
+  menu.Pointer(quality_minus_x, quality_y, true);
+  Expect(menu.CurrentSettings().light_quality == 4,
+         "quality stepper moves from 8 to 4");
+  menu.Pointer(quality_minus_x, quality_y, true);
+  Expect(menu.CurrentSettings().light_quality == 4,
+         "quality stepper stops at 4");
+  const float fps_y =
+      (0.18f + 0.08f * 0.75f + 0.08f * 1.08f * 2.0f + 0.04f) * 500.0f;
+  Expect(menu.Pointer(lighting_x, fps_y, true) == ui::MenuAction::SettingsChanged &&
+             !menu.CurrentSettings().show_fps,
+         "FPS toggle hides the play-screen readout");
+  menu.Toggle();
+  Expect(menu.Screen() == ui::MenuScreen::Pause, "escape on settings returns to pause");
+  menu.Toggle();
+  Expect(!menu.Open(), "escape on pause closes to play");
+  menu.SetOpen(true);
+  menu.Pointer(pause_x, settings_y, true);
+  const float speed_y =
+      (0.18f + 0.08f * 0.75f + 0.08f * 1.08f * 2.0f + 0.08f * 1.08f +
+       0.08f * 0.20f + 0.08f * 0.75f + 0.04f) *
+      500.0f;
+  Expect(static_cast<int>(menu.CurrentSettings().camera_speed_mps + 0.5f) == 3,
+         "camera speed starts at 3");
+  for (int i = 0; i < 4; ++i) {
+    menu.Pointer(quality_minus_x, speed_y, true);
+  }
+  Expect(static_cast<int>(menu.CurrentSettings().camera_speed_mps + 0.5f) == 1,
+         "camera speed stepper stops at 1");
+  const float speed_plus_x = 0.768f * 1000.0f;
+  for (int i = 0; i < 8; ++i) {
+    menu.Pointer(speed_plus_x, speed_y, true);
+  }
+  Expect(static_cast<int>(menu.CurrentSettings().camera_speed_mps + 0.5f) == 6,
+         "camera speed stepper stops at 6");
+
+  sandbox::FpsMeter meter;
+  meter.OnDrawnFrame(0.00f);
+  meter.OnDrawnFrame(0.50f);
+  Expect(meter.Fps() == 4, "FPS meter reports frames over host time");
+  const int held = meter.Fps();
+  Expect(held == 4, "a skipped frame keeps the last FPS integer");
 
   domain::World static_push;
   const auto floor = static_push.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {},
@@ -1526,6 +1643,71 @@ int main() {
   }
   Expect(lit_max > unlit_max, "mesher makes a lit face brighter than ambient");
   Expect(quad_varies, "lit face can store different colors at its corners");
+
+  adapters::NaiveMesher default_lit_mesher;
+  const auto default_lit_mesh = default_lit_mesher.Build(
+      application::SectionId{0, 0, 0}, mesh_lit.All());
+  Expect(SameMesh(default_lit_mesh, lit_mesh),
+         "default mesher still builds the lit mesh");
+  adapters::NaiveMesher lighting_off_mesher;
+  lighting_off_mesher.SetLighting(false, 16);
+  const auto lighting_off_mesh = lighting_off_mesher.Build(
+      application::SectionId{0, 0, 0}, mesh_lit.All());
+  Expect(!SameMesh(lighting_off_mesh, lit_mesh),
+         "lighting off changes vertex colors");
+  bool lighting_off_varies = false;
+  for (std::size_t i = 0; i + 3 < lighting_off_mesh.vertices.size(); i += 4) {
+    const auto& a = lighting_off_mesh.vertices[i];
+    for (std::size_t corner = 1; corner < 4; ++corner) {
+      const auto& b = lighting_off_mesh.vertices[i + corner];
+      lighting_off_varies =
+          lighting_off_varies || a.r != b.r || a.g != b.g || a.b != b.b;
+    }
+  }
+  Expect(!lighting_off_varies,
+         "lighting off keeps one albedo and face shade per quad");
+  adapters::NaiveMesher quality_fine;
+  adapters::NaiveMesher quality_coarse;
+  quality_coarse.SetLighting(true, 4);
+  const auto quality_fine_mesh =
+      quality_fine.Build(application::SectionId{0, 0, 0}, mesh_lit.All());
+  const auto quality_coarse_mesh =
+      quality_coarse.Build(application::SectionId{0, 0, 0}, mesh_lit.All());
+  Expect(quality_coarse_mesh.indices.size() <= quality_fine_mesh.indices.size(),
+         "quality 4 emits fewer or equal quads than quality 16");
+
+  adapters::MemoryWorldStore remesh_store;
+  application::CreateDemoWorld(remesh_store).Execute();
+  adapters::SectionIndex remesh_sections;
+  adapters::NaiveMesher remesh_mesher;
+  CountingGpu remesh_gpu;
+  application::PresentationRuntime remesh_presentation(
+      remesh_sections, remesh_mesher, remesh_gpu);
+  const application::WorldSnapshot remesh_snapshot =
+      application::CaptureWorldSnapshot(remesh_store.GetWorld(), 1);
+  remesh_presentation.Bootstrap(remesh_snapshot);
+  const int uploads_after_bootstrap = remesh_gpu.uploads;
+  remesh_mesher.SetLighting(false, 16);
+  remesh_presentation.InvalidateMeshes(remesh_snapshot);
+  Expect(remesh_presentation.DirtyCount() > 0,
+         "lighting invalidate dirties occupied sections");
+  const application::SectionId remesh_id{0, 0, 0};
+  remesh_presentation.AcceptReady(
+      remesh_id, remesh_snapshot.generation,
+      remesh_mesher.Build(remesh_id, remesh_snapshot.voxels,
+                          remesh_snapshot.generation),
+      0);
+  Expect(remesh_presentation.UploadReady(application::kMaxUploadsPerFrame) == 0,
+         "same-generation mesh from the old epoch is dropped");
+  remesh_presentation.AcceptReady(
+      remesh_id, remesh_snapshot.generation,
+      remesh_mesher.Build(remesh_id, remesh_snapshot.voxels,
+                          remesh_snapshot.generation),
+      1);
+  Expect(remesh_presentation.UploadReady(application::kMaxUploadsPerFrame) == 1,
+         "same world generation uploads after a lighting invalidate");
+  Expect(remesh_gpu.uploads == uploads_after_bootstrap + 1,
+         "lighting remesh uploads without a physics journal entry");
 
   domain::World floor_lamp;
   domain::FaceProps ground_fill;

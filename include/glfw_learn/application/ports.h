@@ -94,6 +94,10 @@ class IMesher {
   virtual void StartSamplePool() {}
   virtual void StopSamplePool() {}
   virtual void SetCacheReadOnly(bool read_only) { (void)read_only; }
+  virtual void SetLighting(bool lighting_grid, int quality) {
+    (void)lighting_grid;
+    (void)quality;
+  }
   virtual SectionMesh Build(SectionId id,
                             const std::vector<domain::Voxel>& snapshot,
                             std::uint64_t generation = 0) = 0;

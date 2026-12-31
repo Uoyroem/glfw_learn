@@ -18,6 +18,7 @@ namespace glfw_learn::application {
 struct MeshResult {
   SectionId id{};
   std::uint64_t generation = 0;
+  std::uint64_t epoch = 0;
   SectionMesh mesh;
 };
 
@@ -36,7 +37,7 @@ class MeshRuntime {
   bool HasLiveThread() const;
 
   void Submit(std::shared_ptr<const WorldSnapshot> snapshot, SectionId id,
-              std::uint64_t generation);
+              std::uint64_t generation, std::uint64_t epoch = 0);
   std::vector<MeshResult> DrainReady();
   bool Busy(SectionId id) const;
 
@@ -45,6 +46,7 @@ class MeshRuntime {
     std::shared_ptr<const WorldSnapshot> snapshot;
     SectionId id{};
     std::uint64_t generation = 0;
+    std::uint64_t epoch = 0;
   };
 
   void WorkerLoop();

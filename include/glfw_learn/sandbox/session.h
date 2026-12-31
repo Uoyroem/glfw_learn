@@ -41,6 +41,7 @@ class ISessionHost {
   virtual UiInput SampleUi() { return {}; }
   virtual void SetAiming(bool aiming) { (void)aiming; }
   virtual void SetMenuOpen(bool open) { (void)open; }
+  virtual void RequestClose() {}
   virtual bool ShowTouchHud() const = 0;
   virtual std::vector<application::HudRect> TouchHud() const = 0;
 };

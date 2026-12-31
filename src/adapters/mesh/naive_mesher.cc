@@ -260,6 +260,27 @@ domain::Vec3i FaceLightProbe(const domain::Voxel& voxel, domain::FaceDir face,
 
 float Clamp01(float value) { return std::max(0.0f, std::min(1.0f, value)); }
 
+void ApplyEmissive(const domain::Voxel& voxel, float& r, float& g, float& b) {
+  if (voxel.emissive.level > 0) {
+    const float boost = static_cast<float>(voxel.emissive.level) /
+                        static_cast<float>(domain::kMaxLightLevel) * 0.65f;
+    r = Clamp01(r + voxel.emissive.r / 255.0f * boost);
+    g = Clamp01(g + voxel.emissive.g / 255.0f * boost);
+    b = Clamp01(b + voxel.emissive.b / 255.0f * boost);
+  }
+}
+
+void UnlitColor(const domain::Voxel& voxel, domain::FaceDir face, float& r,
+                float& g, float& b) {
+  const domain::FaceProps props = voxel.faces[static_cast<int>(face)];
+  float shade = 0.72f;
+  FaceShade(face, shade);
+  r = props.r / 255.0f * shade;
+  g = props.g / 255.0f * shade;
+  b = props.b / 255.0f * shade;
+  ApplyEmissive(voxel, r, g, b);
+}
+
 void LitColor(const domain::Voxel& voxel, domain::FaceDir face,
               domain::LightRgb received, float& r, float& g, float& b) {
   const domain::FaceProps props = voxel.faces[static_cast<int>(face)];
@@ -270,13 +291,7 @@ void LitColor(const domain::Voxel& voxel, domain::FaceDir face,
   r = props.r / 255.0f * shade * Clamp01(ambient + received.r * scale);
   g = props.g / 255.0f * shade * Clamp01(ambient + received.g * scale);
   b = props.b / 255.0f * shade * Clamp01(ambient + received.b * scale);
-  if (voxel.emissive.level > 0) {
-    const float boost = static_cast<float>(voxel.emissive.level) /
-                        static_cast<float>(domain::kMaxLightLevel) * 0.65f;
-    r = Clamp01(r + voxel.emissive.r / 255.0f * boost);
-    g = Clamp01(g + voxel.emissive.g / 255.0f * boost);
-    b = Clamp01(b + voxel.emissive.b / 255.0f * boost);
-  }
+  ApplyEmissive(voxel, r, g, b);
 }
 
 bool SameLight(domain::LightRgb a, domain::LightRgb b) {
@@ -386,9 +401,17 @@ void SampleCorner(const domain::Voxel& voxel, domain::FaceDir face,
   LitColor(voxel, face, light, color.r, color.g, color.b);
 }
 
+void EmitUnlitRect(application::SectionMesh& mesh, const domain::Voxel& voxel,
+                   domain::FaceDir face, const FaceRect& rect) {
+  CornerColor color;
+  UnlitColor(voxel, face, color.r, color.g, color.b);
+  const CornerColor corners[4] = {color, color, color, color};
+  EmitQuad(mesh, voxel, face, rect.u0, rect.v0, rect.u1, rect.v1, corners);
+}
+
 void EmitLitRect(application::SectionMesh& mesh, const domain::Voxel& voxel,
                  domain::FaceDir face, const FaceRect& rect,
-                 domain::LightSampleCache& lights, int depth) {
+                 domain::LightSampleCache& lights, int depth, int quality) {
   CornerColor corners[4]{};
   const int u_lo = CornerCoord(rect.u0, rect.u1, false);
   const int u_hi = CornerCoord(rect.u0, rect.u1, true);
@@ -412,7 +435,7 @@ void EmitLitRect(application::SectionMesh& mesh, const domain::Voxel& voxel,
   const int width = rect.u1 - rect.u0;
   const int height = rect.v1 - rect.v0;
   int max_depth = 0;
-  for (int span = 1; span < domain::kMaxLightSamplesPerFace; span *= 2) {
+  for (int span = 1; span < quality; span *= 2) {
     ++max_depth;
   }
   if (uniform || width <= 1 || height <= 1 || depth >= max_depth) {
@@ -423,18 +446,19 @@ void EmitLitRect(application::SectionMesh& mesh, const domain::Voxel& voxel,
   const int mid_u = rect.u0 + width / 2;
   const int mid_v = rect.v0 + height / 2;
   EmitLitRect(mesh, voxel, face, FaceRect{rect.u0, rect.v0, mid_u, mid_v},
-              lights, depth + 1);
+              lights, depth + 1, quality);
   EmitLitRect(mesh, voxel, face, FaceRect{mid_u, rect.v0, rect.u1, mid_v},
-              lights, depth + 1);
+              lights, depth + 1, quality);
   EmitLitRect(mesh, voxel, face, FaceRect{mid_u, mid_v, rect.u1, rect.v1},
-              lights, depth + 1);
+              lights, depth + 1, quality);
   EmitLitRect(mesh, voxel, face, FaceRect{rect.u0, mid_v, mid_u, rect.v1},
-              lights, depth + 1);
+              lights, depth + 1, quality);
 }
 
 void EmitVisibleFace(application::SectionMesh& mesh, const domain::Voxel& voxel,
                      domain::FaceDir face, const SnapshotIndex& index,
-                     domain::LightSampleCache& lights) {
+                     domain::LightSampleCache& lights, bool lighting_grid,
+                     int quality) {
   std::vector<FaceRect> visible{FaceBounds(voxel, face)};
   std::vector<std::size_t> candidates;
   index.Collect(FaceProbeBounds(voxel, face), candidates);
@@ -459,7 +483,11 @@ void EmitVisibleFace(application::SectionMesh& mesh, const domain::Voxel& voxel,
   }
 
   for (const FaceRect& rect : visible) {
-    EmitLitRect(mesh, voxel, face, rect, lights, 0);
+    if (lighting_grid) {
+      EmitLitRect(mesh, voxel, face, rect, lights, 0, quality);
+    } else {
+      EmitUnlitRect(mesh, voxel, face, rect);
+    }
   }
 }
 
@@ -470,8 +498,37 @@ bool VoxelStartsInSection(const domain::Voxel& voxel,
 
 }  // namespace
 
+void NaiveMesher::ApplyLightingEpoch() {
+  const std::uint64_t epoch = lighting_epoch_.load();
+  if (epoch == applied_lighting_epoch_) {
+    return;
+  }
+  cache_.Clear();
+  prepared_full_snapshot_ = false;
+  applied_lighting_epoch_ = epoch;
+}
+
+void NaiveMesher::SetLighting(bool lighting_grid, int quality) {
+  if (quality != 4 && quality != 8 && quality != 16) {
+    quality = domain::kMaxLightSamplesPerFace;
+  }
+  const bool same = lighting_grid_.load() == lighting_grid &&
+                    light_quality_.load() == quality;
+  lighting_grid_.store(lighting_grid);
+  light_quality_.store(quality);
+  if (!same) {
+    lighting_epoch_.fetch_add(1);
+  }
+}
+
 void NaiveMesher::PrepareSnapshot(const std::vector<domain::Voxel>& voxels,
                                   std::uint64_t generation) {
+  ApplyLightingEpoch();
+  if (!lighting_grid_.load()) {
+    prepared_full_snapshot_ = false;
+    prepared_generation_ = generation;
+    return;
+  }
   cache_.Sync(voxels, generation);
   prepared_full_snapshot_ = true;
   prepared_generation_ = generation;
@@ -492,7 +549,11 @@ void NaiveMesher::EndCachedPass() { cache_.EndSamplePass(); }
 application::SectionMesh NaiveMesher::Build(
     application::SectionId id, const std::vector<domain::Voxel>& snapshot,
     std::uint64_t generation) {
-  if (!prepared_full_snapshot_ || prepared_generation_ != generation) {
+  ApplyLightingEpoch();
+  const bool lighting_grid = lighting_grid_.load();
+  const int quality = light_quality_.load();
+  if (lighting_grid &&
+      (!prepared_full_snapshot_ || prepared_generation_ != generation)) {
     cache_.Sync(snapshot, generation);
     prepared_full_snapshot_ = false;
     prepared_generation_ = generation;
@@ -505,7 +566,7 @@ application::SectionMesh NaiveMesher::Build(
     }
     for (int face = 0; face < domain::kFaceCount; ++face) {
       EmitVisibleFace(mesh, voxel, static_cast<domain::FaceDir>(face), index,
-                      cache_);
+                      cache_, lighting_grid, quality);
     }
   }
   return mesh;

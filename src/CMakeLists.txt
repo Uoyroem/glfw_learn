@@ -29,7 +29,12 @@ target_link_libraries(glfw_learn_application PUBLIC glfw_learn_domain
 
 add_library(glfw_learn_ui
   ui/menu.cc
-  ui/font.cc)
+  ui/font.cc
+  ui/draw.cc
+  ui/icon.cc
+  ui/widgets.cc)
+target_include_directories(glfw_learn_ui PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(glfw_learn_ui PUBLIC glfw_learn_application)
 
 add_library(glfw_learn_adapters
@@ -91,6 +96,7 @@ add_executable(glfw_learn
   sandbox/main.cc
   sandbox/app.cc
   sandbox/camera.cc
+  sandbox/fps_meter.cc
   sandbox/session.cc
   sandbox/glfw_host.cc)
 target_link_libraries(glfw_learn PRIVATE glfw_learn_adapters glfw_learn_ui)
