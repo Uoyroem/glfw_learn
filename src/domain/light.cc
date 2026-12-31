@@ -3,8 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 namespace glfw_learn::domain {
@@ -161,9 +161,56 @@ void SunDirection(double& x, double& y, double& z) {
   z = kSunDirZ / length;
 }
 
+Aabb ExtrudeAabb(Aabb box, double dir_x, double dir_y, double dir_z,
+                 double meters) {
+  const int reach = CellsFromMetersRounded(meters);
+  const int dx = static_cast<int>(std::lround(dir_x * reach));
+  const int dy = static_cast<int>(std::lround(dir_y * reach));
+  const int dz = static_cast<int>(std::lround(dir_z * reach));
+  if (dx < 0) {
+    box.min.x += dx;
+  } else {
+    box.max.x += dx;
+  }
+  if (dy < 0) {
+    box.min.y += dy;
+  } else {
+    box.max.y += dy;
+  }
+  if (dz < 0) {
+    box.min.z += dz;
+  } else {
+    box.max.z += dz;
+  }
+  return box;
+}
+
 }  // namespace
 
-LightSampler::LightSampler(const std::vector<Voxel>& voxels) : voxels_(voxels) {
+Aabb LightDirtyBounds(Aabb changed) {
+  double sun_x = 0;
+  double sun_y = 0;
+  double sun_z = 0;
+  SunDirection(sun_x, sun_y, sun_z);
+  const Aabb lamp = Inflate(changed, kMaxLightReachCells);
+  const Aabb shadow =
+      ExtrudeAabb(changed, -sun_x, -sun_y, -sun_z, kSunRayMeters);
+  return Union(lamp, shadow);
+}
+
+Aabb LightQueryBounds(Aabb sample_bounds) {
+  double sun_x = 0;
+  double sun_y = 0;
+  double sun_z = 0;
+  SunDirection(sun_x, sun_y, sun_z);
+  sample_bounds = Inflate(sample_bounds, 1);
+  const Aabb lamp = Inflate(sample_bounds, kMaxLightReachCells);
+  const Aabb sun = ExtrudeAabb(sample_bounds, sun_x, sun_y, sun_z, kSunRayMeters);
+  return Union(lamp, sun);
+}
+
+LightSampler::LightSampler(const std::vector<Voxel>& voxels)
+    : voxels_(voxels), seen_(voxels.size(), 0) {
   for (std::size_t i = 0; i < voxels_.size(); ++i) {
     const Aabb box = voxels_[i].Bounds();
     const int min_x = FloorDiv(box.min.x, kOverlapCell);
@@ -213,54 +260,95 @@ LightRgb LightSampler::At(Vec3i cell) const {
 
 bool LightSampler::Occluded(Vec3i from, Vec3i to, VoxelId ignore_a,
                             VoxelId ignore_b) const {
-  const int dx = to.x - from.x;
-  const int dy = to.y - from.y;
-  const int dz = to.z - from.z;
-  const int steps =
-      std::max(1, std::max(std::abs(dx), std::max(std::abs(dy), std::abs(dz))));
-  std::unordered_set<std::size_t> seen;
-  int last_x = FloorDiv(from.x, kOverlapCell) - 1;
-  int last_y = 0;
-  int last_z = 0;
-  for (int step = 0; step <= steps; ++step) {
-    const double t = static_cast<double>(step) / static_cast<double>(steps);
-    const int cell_x =
-        from.x + static_cast<int>(std::lround(static_cast<double>(dx) * t));
-    const int cell_y =
-        from.y + static_cast<int>(std::lround(static_cast<double>(dy) * t));
-    const int cell_z =
-        from.z + static_cast<int>(std::lround(static_cast<double>(dz) * t));
-    const int hash_x = FloorDiv(cell_x, kOverlapCell);
-    const int hash_y = FloorDiv(cell_y, kOverlapCell);
-    const int hash_z = FloorDiv(cell_z, kOverlapCell);
-    if (step > 0 && hash_x == last_x && hash_y == last_y && hash_z == last_z) {
-      continue;
+  const double origin_x = from.x + 0.5;
+  const double origin_y = from.y + 0.5;
+  const double origin_z = from.z + 0.5;
+  const double delta_x = (to.x + 0.5) - origin_x;
+  const double delta_y = (to.y + 0.5) - origin_y;
+  const double delta_z = (to.z + 0.5) - origin_z;
+  const double infinity = std::numeric_limits<double>::infinity();
+
+  int hash_x = FloorDiv(from.x, kOverlapCell);
+  int hash_y = FloorDiv(from.y, kOverlapCell);
+  int hash_z = FloorDiv(from.z, kOverlapCell);
+  const int end_x = FloorDiv(to.x, kOverlapCell);
+  const int end_y = FloorDiv(to.y, kOverlapCell);
+  const int end_z = FloorDiv(to.z, kOverlapCell);
+  const int step_x = (delta_x > 0.0) - (delta_x < 0.0);
+  const int step_y = (delta_y > 0.0) - (delta_y < 0.0);
+  const int step_z = (delta_z > 0.0) - (delta_z < 0.0);
+
+  const auto next_plane = [&](int hash, int step, double origin, double delta) {
+    if (step == 0) {
+      return infinity;
     }
-    last_x = hash_x;
-    last_y = hash_y;
-    last_z = hash_z;
-    for (int oz = -1; oz <= 1; ++oz) {
-      for (int oy = -1; oy <= 1; ++oy) {
-        for (int ox = -1; ox <= 1; ++ox) {
-          const auto bucket =
-              buckets_.find(CellKey(hash_x + ox, hash_y + oy, hash_z + oz));
-          if (bucket == buckets_.end()) {
-            continue;
-          }
-          for (const std::size_t index : bucket->second) {
-            if (!seen.insert(index).second) {
-              continue;
-            }
-            const Voxel& other = voxels_[index];
-            if (other.id == ignore_a || other.id == ignore_b) {
-              continue;
-            }
-            if (SegmentHitsBox(from, to, other.Bounds())) {
-              return true;
-            }
-          }
-        }
+    const double plane =
+        static_cast<double>(step > 0 ? (hash + 1) * kOverlapCell
+                                     : hash * kOverlapCell);
+    return (plane - origin) / delta;
+  };
+  double t_max_x = next_plane(hash_x, step_x, origin_x, delta_x);
+  double t_max_y = next_plane(hash_y, step_y, origin_y, delta_y);
+  double t_max_z = next_plane(hash_z, step_z, origin_z, delta_z);
+  const double t_delta_x =
+      step_x == 0 ? infinity
+                  : std::abs(static_cast<double>(kOverlapCell) / delta_x);
+  const double t_delta_y =
+      step_y == 0 ? infinity
+                  : std::abs(static_cast<double>(kOverlapCell) / delta_y);
+  const double t_delta_z =
+      step_z == 0 ? infinity
+                  : std::abs(static_cast<double>(kOverlapCell) / delta_z);
+
+  if (++seen_tick_ == 0) {
+    std::fill(seen_.begin(), seen_.end(), 0);
+    seen_tick_ = 1;
+  }
+
+  const auto hits_bucket = [&](int x, int y, int z) {
+    const auto bucket = buckets_.find(CellKey(x, y, z));
+    if (bucket == buckets_.end()) {
+      return false;
+    }
+    for (const std::size_t index : bucket->second) {
+      if (seen_[index] == seen_tick_) {
+        continue;
       }
+      seen_[index] = seen_tick_;
+      const Voxel& other = voxels_[index];
+      if (other.id == ignore_a || other.id == ignore_b) {
+        continue;
+      }
+      if (SegmentHitsBox(from, to, other.Bounds())) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const int max_steps = std::abs(end_x - hash_x) + std::abs(end_y - hash_y) +
+                        std::abs(end_z - hash_z) + 3;
+  for (int step = 0; step <= max_steps; ++step) {
+    if (hits_bucket(hash_x, hash_y, hash_z)) {
+      return true;
+    }
+    if (hash_x == end_x && hash_y == end_y && hash_z == end_z) {
+      break;
+    }
+    if (t_max_x < t_max_y) {
+      if (t_max_x < t_max_z) {
+        hash_x += step_x;
+        t_max_x += t_delta_x;
+      } else {
+        hash_z += step_z;
+        t_max_z += t_delta_z;
+      }
+    } else if (t_max_y < t_max_z) {
+      hash_y += step_y;
+      t_max_y += t_delta_y;
+    } else {
+      hash_z += step_z;
+      t_max_z += t_delta_z;
     }
   }
   return false;
@@ -340,8 +428,7 @@ void World::RebuildLight() {
   light_dirty_ = false;
   light_change_any_ = false;
   changes_.push_back(WorldChange{ChangeKind::LightUpdated, 0,
-                                 Inflate(light_change_bounds_,
-                                         kMaxLightReachCells)});
+                                 LightDirtyBounds(light_change_bounds_)});
 }
 
 LightRgb World::LightAt(Vec3i cell) const {

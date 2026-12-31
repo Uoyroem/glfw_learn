@@ -89,8 +89,18 @@ class LightSampler {
   std::unordered_map<std::uint64_t, std::vector<std::size_t>> buckets_;
   std::vector<std::size_t> lamps_;
   mutable std::unordered_map<std::uint64_t, LightRgb> cache_;
+  mutable std::vector<std::uint32_t> seen_;
+  mutable std::uint32_t seen_tick_ = 1;
 };
 
 LightRgb SampleLight(const std::vector<Voxel>& voxels, Vec3i cell);
+
+// Bounds a world change can affect: lamp cutoff around the change, plus the
+// sun-shadow extrusion opposite the sun for `kSunRayMeters`.
+Aabb LightDirtyBounds(Aabb changed);
+
+// Voxels a sample in `sample_bounds` can see: lamp cutoff, plus the sun ray
+// toward the sun for `kSunRayMeters`.
+Aabb LightQueryBounds(Aabb sample_bounds);
 
 }  // namespace glfw_learn::domain

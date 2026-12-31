@@ -80,6 +80,7 @@ class ISectionIndex {
   virtual std::vector<SectionId> DirtySections(
       const std::vector<domain::WorldChange>& changes) const = 0;
   virtual domain::Aabb SnapshotBounds(SectionId id) const = 0;
+  virtual SectionId SectionOf(domain::Vec3i point) const = 0;
 };
 
 class IMesher {

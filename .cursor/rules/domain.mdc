@@ -11,7 +11,7 @@ Read `docs/agent/grid-and-light.md` and `docs/agent/physics.md` before changing 
 - Grid resolution is `kGridResolution` 64. There are six levels, size 2 through 64. `kGridStep` is 1. Level 1 gives size 2 and is 0.5 m, so 1 m is 64 cells now. Extent is `kGridResolution / size`. A larger size is a smaller voxel.
 - Raise the size cap only through `kMaxVoxelSize`. Placement requires the origin to be aligned to the voxel extent. Movement is a grid step.
 - A neighbor covers only its own rectangle on a face, even after a one-cell shift that is no longer aligned to the voxel extent.
-- Light uses one shared occlusion ray for lamps and the sun. `SampleLight` computes received light at the query cell. A foreign solid voxel on the ray occludes the source.
+- Light uses one shared occlusion ray for lamps and the sun. `SampleLight` computes received light at the query cell. A foreign solid voxel on the ray occludes the source. A world change dirties lamp-cutoff sections and sun-shadow sections along the sun ray.
 - A voxel moves only by a grid step on one axis. Hold-to-push accumulates speed; a step happens when the remainder reaches `kGridStep`.
 - `ground` is static. `World::Push` cancels the step if the target or a neighbor in the chain is static.
 - `World::Split` requires `Splittable` and refuses when `kMaxVoxelCount` is exhausted. The finest voxel, size 64, does not split further.

@@ -26,8 +26,29 @@ void PresentationRuntime::MarkDirty(SectionId id, std::uint64_t generation,
   dirty_.insert(id);
 }
 
+bool PresentationRuntime::NeedsRebuild(
+    SectionId id, const std::vector<domain::Voxel>* voxels) const {
+  if (voxels == nullptr) {
+    return true;
+  }
+  const auto found = states_.find(id);
+  if (found != states_.end() && found->second.gpu_generation > 0) {
+    return true;
+  }
+  if (dirty_.count(id) != 0) {
+    return true;
+  }
+  for (const domain::Voxel& voxel : *voxels) {
+    if (sections_.SectionOf(voxel.origin) == id) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void PresentationRuntime::Merge(const std::vector<domain::WorldChange>& journal,
-                                std::uint64_t generation) {
+                                std::uint64_t generation,
+                                const std::vector<domain::Voxel>* voxels) {
   if (journal.empty()) {
     last_merged_generation_ = std::max(last_merged_generation_, generation);
     return;
@@ -45,17 +66,27 @@ void PresentationRuntime::Merge(const std::vector<domain::WorldChange>& journal,
 
   const std::vector<SectionId> dirty = sections_.DirtySections(journal);
   for (const SectionId id : dirty) {
+    if (!NeedsRebuild(id, voxels)) {
+      continue;
+    }
     MarkDirty(id, generation, structural.count(id) != 0);
   }
   last_merged_generation_ = std::max(last_merged_generation_, generation);
 }
 
-void PresentationRuntime::Bootstrap(const WorldSnapshot& snapshot) {
-  Merge(snapshot.changes, snapshot.generation);
+void PresentationRuntime::Bootstrap(const WorldSnapshot& snapshot,
+                                    const std::function<void()>& pump) {
+  if (pump) {
+    pump();
+  }
+  Merge(snapshot.changes, snapshot.generation, &snapshot.voxels);
   const std::vector<SectionId> dirty = OrderedDirty();
   for (const SectionId id : dirty) {
+    if (pump) {
+      pump();
+    }
     const std::vector<domain::Voxel> section_voxels =
-        VoxelsOverlapping(snapshot.voxels, sections_.SnapshotBounds(id));
+        VoxelsForSectionMesh(snapshot.voxels, sections_.SnapshotBounds(id));
     gpu_.Upload(id, mesher_.Build(id, section_voxels));
     SectionState& state = states_[id];
     state.gpu_generation = snapshot.generation;
@@ -63,6 +94,9 @@ void PresentationRuntime::Bootstrap(const WorldSnapshot& snapshot) {
     state.mesh_ready = false;
     state.structural = false;
     dirty_.erase(id);
+  }
+  if (pump) {
+    pump();
   }
 }
 

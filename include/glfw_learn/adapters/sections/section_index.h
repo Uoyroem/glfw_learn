@@ -13,6 +13,7 @@ class SectionIndex final : public application::ISectionIndex {
   std::vector<application::SectionId> DirtySections(
       const std::vector<domain::WorldChange>& changes) const override;
   domain::Aabb SnapshotBounds(application::SectionId id) const override;
+  application::SectionId SectionOf(domain::Vec3i point) const override;
 };
 
 application::SectionId SectionOf(domain::Vec3i point);

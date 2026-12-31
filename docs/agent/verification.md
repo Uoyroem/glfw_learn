@@ -6,7 +6,7 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-World and touch rules are checked by tests without a window. Look at the desktop picture in `./build/bin/glfw_learn`. The phone is checked by installing the APK.
+World and touch rules are checked by tests without a window. The same tests time the demo first mesh and a batch of light samples so a multi-second launch stall fails the suite. Look at the desktop picture in `./build/bin/glfw_learn`. Desktop startup must finish well under 5 s. The phone is checked by installing the APK.
 
 After a phone change, rebuild the APK with `./android/build_apk.sh`. The result is `build-android/glfw_learn.apk`. The user checks it on a Motorola Edge 60 Fusion.
 
