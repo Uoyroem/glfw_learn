@@ -230,6 +230,35 @@ int World::StepPhysics(double dt, PushIntent push) {
     return a < b;
   });
 
+  // One 60 Hz calm increment is 0.05 m/s. Keep the stick window strictly
+  // above that step, and leave a small slop so relative == stick_speed still
+  // sticks after float rounding.
+  const double stick_speed =
+      std::max(CellsFromMeters(0.05), kPushAccel * dt) + CellsFromMeters(1.0e-4);
+
+  auto support_sticks = [&](VoxelId rider_id, VoxelId support_id) -> bool {
+    const entt::entity rider_entity = entity_of(rider_id);
+    const entt::entity support_entity = entity_of(support_id);
+    if (rider_entity == entt::null || support_entity == entt::null ||
+        !impl_->registry.all_of<Velocity>(rider_entity) ||
+        !impl_->registry.all_of<Velocity, PrevHoriz>(support_entity)) {
+      return false;
+    }
+    const Velocity& rider_velocity =
+        impl_->registry.get<Velocity>(rider_entity);
+    const Velocity& support_velocity =
+        impl_->registry.get<Velocity>(support_entity);
+    const PrevHoriz& prev = impl_->registry.get<PrevHoriz>(support_entity);
+    const double ax = (support_velocity.x - prev.x) / dt;
+    const double az = (support_velocity.z - prev.z) / dt;
+    const double support_accel = HorizLength(ax, az);
+    const double mu_s =
+        std::min(friction_of(rider_id).value, friction_of(support_id).value);
+    const double relative = HorizLength(rider_velocity.x - support_velocity.x,
+                                        rider_velocity.z - support_velocity.z);
+    return support_accel <= mu_s * kGravity && relative <= stick_speed;
+  };
+
   for (const VoxelId id : by_height) {
     const Voxel* voxel = Find(id);
     const entt::entity entity = entity_of(id);
@@ -267,18 +296,9 @@ int World::StepPhysics(double dt, PushIntent push) {
     }
     const Velocity& support_velocity =
         impl_->registry.get<Velocity>(support_entity);
-    const PrevHoriz& prev = impl_->registry.get<PrevHoriz>(support_entity);
-    const double ax = (support_velocity.x - prev.x) / dt;
-    const double az = (support_velocity.z - prev.z) / dt;
-    const double support_accel = HorizLength(ax, az);
-    const double mu_s =
-        std::min(friction_of(id).value, friction_of(support_id).value);
     const double mu_k =
         std::min(friction_of(id).kinetic, friction_of(support_id).kinetic);
-    const double relative = HorizLength(velocity.x - support_velocity.x,
-                                        velocity.z - support_velocity.z);
-    const double stick_speed = CellsFromMeters(0.05);
-    if (support_accel <= mu_s * kGravity && relative <= stick_speed) {
+    if (support_sticks(id, support_id)) {
       if (push.active && push.id == id && !IsStatic(support_id)) {
         Velocity& driven_support =
             impl_->registry.get<Velocity>(support_entity);
@@ -293,6 +313,45 @@ int World::StepPhysics(double dt, PushIntent push) {
       const double max_delta = mu_k * kGravity * dt;
       Approach(velocity.x, support_velocity.x, max_delta);
       Approach(velocity.z, support_velocity.z, max_delta);
+    }
+  }
+
+  if (push.active && !push.sharp && Find(push.id) != nullptr &&
+      !IsStatic(push.id)) {
+    VoxelId rider_id = push.id;
+    std::unordered_set<VoxelId> carried_down;
+    while (carried_down.insert(rider_id).second) {
+      const Voxel* rider_voxel = Find(rider_id);
+      if (rider_voxel == nullptr) {
+        break;
+      }
+      const VoxelId support_id = find_support(*rider_voxel);
+      if (support_id == 0 || IsStatic(support_id)) {
+        break;
+      }
+      if (!support_sticks(rider_id, support_id)) {
+        break;
+      }
+      const entt::entity rider_entity = entity_of(rider_id);
+      const entt::entity support_entity = entity_of(support_id);
+      if (rider_entity == entt::null || support_entity == entt::null ||
+          !impl_->registry.all_of<Velocity, StepRemainder>(rider_entity) ||
+          !impl_->registry.all_of<Velocity, StepRemainder>(support_entity)) {
+        break;
+      }
+      const Velocity& rider_velocity =
+          impl_->registry.get<Velocity>(rider_entity);
+      Velocity& support_velocity =
+          impl_->registry.get<Velocity>(support_entity);
+      support_velocity.x = rider_velocity.x;
+      support_velocity.z = rider_velocity.z;
+      const StepRemainder& rider_remainder =
+          impl_->registry.get<StepRemainder>(rider_entity);
+      StepRemainder& support_remainder =
+          impl_->registry.get<StepRemainder>(support_entity);
+      support_remainder.x = rider_remainder.x;
+      support_remainder.z = rider_remainder.z;
+      rider_id = support_id;
     }
   }
 
