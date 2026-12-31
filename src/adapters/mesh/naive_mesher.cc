@@ -1,5 +1,7 @@
 #include "glfw_learn/adapters/mesh/naive_mesher.h"
 
+#include "glfw_learn/domain/light_cache.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -386,7 +388,7 @@ void SampleCorner(const domain::Voxel& voxel, domain::FaceDir face,
 
 void EmitLitRect(application::SectionMesh& mesh, const domain::Voxel& voxel,
                  domain::FaceDir face, const FaceRect& rect,
-                 const domain::LightSampler& lights, int depth) {
+                 domain::LightSampleCache& lights, int depth) {
   CornerColor corners[4]{};
   const int u_lo = CornerCoord(rect.u0, rect.u1, false);
   const int u_hi = CornerCoord(rect.u0, rect.u1, true);
@@ -432,7 +434,7 @@ void EmitLitRect(application::SectionMesh& mesh, const domain::Voxel& voxel,
 
 void EmitVisibleFace(application::SectionMesh& mesh, const domain::Voxel& voxel,
                      domain::FaceDir face, const SnapshotIndex& index,
-                     const domain::LightSampler& lights) {
+                     domain::LightSampleCache& lights) {
   std::vector<FaceRect> visible{FaceBounds(voxel, face)};
   std::vector<std::size_t> candidates;
   index.Collect(FaceProbeBounds(voxel, face), candidates);
@@ -468,19 +470,42 @@ bool VoxelStartsInSection(const domain::Voxel& voxel,
 
 }  // namespace
 
+void NaiveMesher::PrepareSnapshot(const std::vector<domain::Voxel>& voxels,
+                                  std::uint64_t generation) {
+  cache_.Sync(voxels, generation);
+  prepared_full_snapshot_ = true;
+  prepared_generation_ = generation;
+}
+
+void NaiveMesher::StartSamplePool() { cache_.StartPool(); }
+
+void NaiveMesher::StopSamplePool() { cache_.StopPool(); }
+
+void NaiveMesher::SetCacheReadOnly(bool read_only) {
+  cache_.SetReadOnly(read_only);
+}
+
+void NaiveMesher::BeginCachedPass() { cache_.BeginSamplePass(); }
+
+void NaiveMesher::EndCachedPass() { cache_.EndSamplePass(); }
+
 application::SectionMesh NaiveMesher::Build(
-    application::SectionId id,
-    const std::vector<domain::Voxel>& snapshot) const {
+    application::SectionId id, const std::vector<domain::Voxel>& snapshot,
+    std::uint64_t generation) {
+  if (!prepared_full_snapshot_ || prepared_generation_ != generation) {
+    cache_.Sync(snapshot, generation);
+    prepared_full_snapshot_ = false;
+    prepared_generation_ = generation;
+  }
   application::SectionMesh mesh;
   const SnapshotIndex index(snapshot);
-  const domain::LightSampler lights(snapshot);
   for (const domain::Voxel& voxel : snapshot) {
     if (!VoxelStartsInSection(voxel, id)) {
       continue;
     }
     for (int face = 0; face < domain::kFaceCount; ++face) {
       EmitVisibleFace(mesh, voxel, static_cast<domain::FaceDir>(face), index,
-                      lights);
+                      cache_);
     }
   }
   return mesh;

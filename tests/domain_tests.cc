@@ -19,6 +19,7 @@
 #include "glfw_learn/application/push_machine.h"
 #include "glfw_learn/application/usecases.h"
 #include "glfw_learn/application/world_snapshot.h"
+#include "glfw_learn/domain/light_cache.h"
 #include "glfw_learn/domain/world.h"
 #include "glfw_learn/sandbox/push_direction.h"
 #include "glfw_learn/ui/menu.h"
@@ -49,6 +50,75 @@ class CountingGpu final : public glfw_learn::application::IGpuCache {
                      glfw_learn::application::SectionIdHash>
       last_index_count;
 };
+
+bool SameMesh(const glfw_learn::application::SectionMesh& a,
+              const glfw_learn::application::SectionMesh& b) {
+  if (a.indices != b.indices || a.vertices.size() != b.vertices.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < a.vertices.size(); ++i) {
+    const auto& left = a.vertices[i];
+    const auto& right = b.vertices[i];
+    if (left.x != right.x || left.y != right.y || left.z != right.z ||
+        left.r != right.r || left.g != right.g || left.b != right.b) {
+      return false;
+    }
+  }
+  return true;
+}
+
+glfw_learn::domain::VoxelId VoxelAt(const glfw_learn::domain::World& world,
+                                    glfw_learn::domain::Vec3i origin) {
+  for (const glfw_learn::domain::Voxel& voxel : world.All()) {
+    if (voxel.origin.x == origin.x && voxel.origin.y == origin.y &&
+        voxel.origin.z == origin.z) {
+      return voxel.id;
+    }
+  }
+  return 0;
+}
+
+std::vector<glfw_learn::application::SectionId> OccupiedDemoSections() {
+  return {{0, 0, 0}, {1, 0, 0}, {0, 0, 1}, {1, 0, 1}};
+}
+
+void RemeshOccupied(glfw_learn::adapters::NaiveMesher& mesher,
+                    glfw_learn::adapters::SectionIndex& sections,
+                    const glfw_learn::application::WorldSnapshot& snapshot,
+                    std::vector<glfw_learn::application::SectionMesh>& meshes) {
+  mesher.PrepareSnapshot(snapshot.voxels, snapshot.generation);
+  meshes.clear();
+  for (const auto id : OccupiedDemoSections()) {
+    meshes.push_back(mesher.Build(
+        id,
+        glfw_learn::application::VoxelsForSectionMesh(
+            snapshot.voxels, sections.SnapshotBounds(id)),
+        snapshot.generation));
+  }
+}
+
+bool MeshesMatchCold(const glfw_learn::application::WorldSnapshot& snapshot,
+                     glfw_learn::adapters::SectionIndex& sections,
+                     const std::vector<glfw_learn::application::SectionMesh>& warm) {
+  glfw_learn::adapters::NaiveMesher cold;
+  std::vector<glfw_learn::application::SectionMesh> cold_meshes;
+  RemeshOccupied(cold, sections, snapshot, cold_meshes);
+  if (cold_meshes.size() != warm.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < warm.size(); ++i) {
+    if (!SameMesh(warm[i], cold_meshes[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+double ElapsedMs(std::chrono::steady_clock::time_point started) {
+  return std::chrono::duration<double, std::milli>(
+             std::chrono::steady_clock::now() - started)
+      .count();
+}
 
 bool WaitForSteps(glfw_learn::application::PhysicsRuntime& runtime,
                   std::uint64_t steps) {
@@ -1587,6 +1657,360 @@ int main() {
   Expect(dirty_presentation.Dirty(application::SectionId{0, 0, 0}) &&
              dirty_presentation.Dirty(application::SectionId{1, 0, 1}),
          "first snapshot still dirties occupied demo sections");
+
+  adapters::MemoryWorldStore cache_store;
+  application::CreateDemoWorld(cache_store).Execute();
+  adapters::SectionIndex cache_sections;
+  adapters::NaiveMesher warm_mesher;
+  const auto cache_first =
+      application::CaptureWorldSnapshot(cache_store.GetWorld(), 10);
+  std::vector<application::SectionMesh> warm_meshes;
+  RemeshOccupied(warm_mesher, cache_sections, cache_first, warm_meshes);
+  Expect(warm_mesher.Cache().Size() > 100000,
+         "first demo remesh fills the persistent light cache");
+  Expect(MeshesMatchCold(cache_first, cache_sections, warm_meshes),
+         "warmed first remesh matches a cold remesh of the same snapshot");
+
+  adapters::NaiveMesher reuse_mesher;
+  RemeshOccupied(reuse_mesher, cache_sections, cache_first, warm_meshes);
+  const std::size_t filled = reuse_mesher.Cache().Size();
+  RemeshOccupied(reuse_mesher, cache_sections, cache_first, warm_meshes);
+  Expect(reuse_mesher.Cache().Size() == filled,
+         "two remeshes on one mesher reuse the cache");
+  adapters::NaiveMesher fresh_mesher;
+  Expect(fresh_mesher.Cache().Empty(), "a new mesher starts with an empty cache");
+
+  const domain::VoxelId top_crate =
+      VoxelAt(cache_store.GetWorld(), domain::Vec3i{192, 64, 160});
+  Expect(top_crate == 106, "demo top crate is id 106 at 192,64,160");
+  Expect(cache_store.GetWorld().Push(top_crate, domain::Vec3i{1, 0, 0}),
+         "top crate can move by one cell");
+  const auto top_moved =
+      application::CaptureWorldSnapshot(cache_store.GetWorld(), 11);
+  warm_mesher.StartSamplePool();
+  const auto walk_started = std::chrono::steady_clock::now();
+  warm_mesher.PrepareSnapshot(top_moved.voxels, top_moved.generation);
+  const double walk_ms = ElapsedMs(walk_started);
+  const auto walk_stats = warm_mesher.Cache().LastStats();
+  std::cout << "invalidation walk " << walk_ms << " ms, walked "
+            << walk_stats.walked << ", dropped " << walk_stats.dropped
+            << ", refreshed " << walk_stats.refreshed << ", filled "
+            << walk_stats.filled << '\n';
+  Expect(walk_stats.walked > 100000,
+         "invalidation walks the cached sample cells");
+  Expect(walk_stats.dropped + walk_stats.refreshed < 50000,
+         "occupancy-diff refresh stays far below LightDirtyBounds");
+
+  adapters::NaiveMesher top_e2e_mesher;
+  top_e2e_mesher.StartSamplePool();
+  RemeshOccupied(top_e2e_mesher, cache_sections, cache_first, warm_meshes);
+  const auto top_e2e_started = std::chrono::steady_clock::now();
+  RemeshOccupied(top_e2e_mesher, cache_sections, top_moved, warm_meshes);
+  const double top_remesh_ms = ElapsedMs(top_e2e_started);
+  std::cout << "warmed top-crate remesh " << top_remesh_ms << " ms\n";
+  top_e2e_mesher.StopSamplePool();
+  warm_meshes.clear();
+  RemeshOccupied(warm_mesher, cache_sections, top_moved, warm_meshes);
+  Expect(MeshesMatchCold(top_moved, cache_sections, warm_meshes),
+         "warmed top-crate remesh matches a cold remesh");
+
+  adapters::MemoryWorldStore stack_store;
+  application::CreateDemoWorld(stack_store).Execute();
+  adapters::NaiveMesher stack_mesher;
+  const auto stack_first =
+      application::CaptureWorldSnapshot(stack_store.GetWorld(), 10);
+  RemeshOccupied(stack_mesher, cache_sections, stack_first, warm_meshes);
+  std::vector<domain::Vec3i> stack_cells;
+  stack_mesher.Cache().CollectCells(stack_cells);
+  std::unordered_map<std::uint64_t, domain::LightRgb> stack_before;
+  for (const domain::Vec3i cell : stack_cells) {
+    domain::LightRgb light;
+    stack_mesher.Cache().TryGet(cell, light);
+    const auto pack = [](int value) {
+      return static_cast<std::uint64_t>(static_cast<std::uint32_t>(value) &
+                                        0x1fffffu);
+    };
+    stack_before[pack(cell.x) | (pack(cell.y) << 21) | (pack(cell.z) << 42)] =
+        light;
+  }
+  const domain::VoxelId lower_stack =
+      VoxelAt(stack_store.GetWorld(), domain::Vec3i{192, 32, 160});
+  Expect(lower_stack != 0 &&
+             stack_store.GetWorld().Push(lower_stack, domain::Vec3i{1, 0, 0}),
+         "lower stack crate can move by one cell");
+  const auto stack_moved =
+      application::CaptureWorldSnapshot(stack_store.GetWorld(), 11);
+  domain::LightSampler stack_oracle(stack_moved.voxels);
+  std::vector<domain::Vec3i> oracle_cells;
+  for (const domain::Vec3i cell : stack_cells) {
+    const auto pack = [](int value) {
+      return static_cast<std::uint64_t>(static_cast<std::uint32_t>(value) &
+                                        0x1fffffu);
+    };
+    const auto key =
+        pack(cell.x) | (pack(cell.y) << 21) | (pack(cell.z) << 42);
+    const domain::LightRgb now = stack_oracle.At(cell);
+    const domain::LightRgb before = stack_before[key];
+    if (now.r != before.r || now.g != before.g || now.b != before.b) {
+      oracle_cells.push_back(cell);
+    }
+  }
+  const auto oracle_started = std::chrono::steady_clock::now();
+  domain::LightSampler oracle_timer(stack_moved.voxels);
+  for (const domain::Vec3i cell : oracle_cells) {
+    oracle_timer.At(cell);
+  }
+  const double oracle_ms = ElapsedMs(oracle_started);
+  std::cout << "lower-stack oracle Compute " << oracle_cells.size()
+            << " cells, " << oracle_ms << " ms\n";
+  adapters::NaiveMesher stack_e2e_mesher;
+  stack_e2e_mesher.StartSamplePool();
+  RemeshOccupied(stack_e2e_mesher, cache_sections, stack_first, warm_meshes);
+  const auto stack_remesh_started = std::chrono::steady_clock::now();
+  RemeshOccupied(stack_e2e_mesher, cache_sections, stack_moved, warm_meshes);
+  const double stack_remesh_ms = ElapsedMs(stack_remesh_started);
+  std::cout << "warmed lower-stack remesh " << stack_remesh_ms << " ms\n";
+  stack_e2e_mesher.StopSamplePool();
+  RemeshOccupied(stack_mesher, cache_sections, stack_moved, warm_meshes);
+  Expect(MeshesMatchCold(stack_moved, cache_sections, warm_meshes),
+         "warmed lower-stack remesh matches a cold remesh");
+
+  adapters::MemoryWorldStore lamp_store;
+  application::CreateDemoWorld(lamp_store).Execute();
+  adapters::NaiveMesher lamp_mesher;
+  const auto lamp_first =
+      application::CaptureWorldSnapshot(lamp_store.GetWorld(), 10);
+  RemeshOccupied(lamp_mesher, cache_sections, lamp_first, warm_meshes);
+  const domain::VoxelId lamp_crate =
+      VoxelAt(lamp_store.GetWorld(), domain::Vec3i{128, 32, 128});
+  Expect(lamp_crate != 0 &&
+             lamp_store.GetWorld().Push(lamp_crate, domain::Vec3i{1, 0, 0}),
+         "lamp crate can move by one cell");
+  const auto lamp_moved =
+      application::CaptureWorldSnapshot(lamp_store.GetWorld(), 11);
+  const auto lamp_refresh_started = std::chrono::steady_clock::now();
+  lamp_mesher.PrepareSnapshot(lamp_moved.voxels, lamp_moved.generation);
+  const double lamp_refresh_ms = ElapsedMs(lamp_refresh_started);
+  const auto lamp_stats = lamp_mesher.Cache().LastStats();
+  std::cout << "lamp-crate per-source refresh " << lamp_refresh_ms
+            << " ms, dropped " << lamp_stats.dropped << ", refreshed "
+            << lamp_stats.refreshed << ", filled " << lamp_stats.filled
+            << '\n';
+  adapters::NaiveMesher lamp_e2e_mesher;
+  lamp_e2e_mesher.StartSamplePool();
+  RemeshOccupied(lamp_e2e_mesher, cache_sections, lamp_first, warm_meshes);
+  const auto lamp_remesh_started = std::chrono::steady_clock::now();
+  RemeshOccupied(lamp_e2e_mesher, cache_sections, lamp_moved, warm_meshes);
+  const double lamp_remesh_ms = ElapsedMs(lamp_remesh_started);
+  std::cout << "warmed lamp-crate remesh " << lamp_remesh_ms << " ms\n";
+  lamp_e2e_mesher.StopSamplePool();
+  RemeshOccupied(lamp_mesher, cache_sections, lamp_moved, warm_meshes);
+  Expect(MeshesMatchCold(lamp_moved, cache_sections, warm_meshes),
+         "warmed lamp-crate remesh matches a cold remesh");
+
+  adapters::MemoryWorldStore skip_store;
+  application::CreateDemoWorld(skip_store).Execute();
+  adapters::NaiveMesher skip_mesher;
+  const auto skip_first =
+      application::CaptureWorldSnapshot(skip_store.GetWorld(), 10);
+  RemeshOccupied(skip_mesher, cache_sections, skip_first, warm_meshes);
+  const domain::VoxelId skip_crate =
+      VoxelAt(skip_store.GetWorld(), domain::Vec3i{192, 64, 160});
+  Expect(skip_store.GetWorld().Push(skip_crate, domain::Vec3i{1, 0, 0}),
+         "coalesced skip first step");
+  application::CaptureWorldSnapshot(skip_store.GetWorld(), 11);
+  Expect(skip_store.GetWorld().Push(skip_crate, domain::Vec3i{1, 0, 0}),
+         "coalesced skip second step");
+  const auto skip_twelve =
+      application::CaptureWorldSnapshot(skip_store.GetWorld(), 12);
+  RemeshOccupied(skip_mesher, cache_sections, skip_twelve, warm_meshes);
+  Expect(MeshesMatchCold(skip_twelve, cache_sections, warm_meshes),
+         "coalesced skip from generation 10 to 12 matches a cold remesh");
+
+  adapters::MemoryWorldStore gen_store;
+  application::CreateDemoWorld(gen_store).Execute();
+  adapters::NaiveMesher gen_mesher;
+  const auto gen_n = application::CaptureWorldSnapshot(gen_store.GetWorld(), 20);
+  RemeshOccupied(gen_mesher, cache_sections, gen_n, warm_meshes);
+  const domain::VoxelId gen_crate =
+      VoxelAt(gen_store.GetWorld(), domain::Vec3i{192, 64, 160});
+  Expect(gen_store.GetWorld().Push(gen_crate, domain::Vec3i{1, 0, 0}),
+         "generation-match crate can move");
+  const auto gen_next =
+      application::CaptureWorldSnapshot(gen_store.GetWorld(), 21);
+  gen_mesher.PrepareSnapshot(gen_next.voxels, gen_next.generation);
+  Expect(gen_mesher.Cache().Generation() == 21,
+         "cache generation follows the prepared snapshot");
+  RemeshOccupied(gen_mesher, cache_sections, gen_n, warm_meshes);
+  Expect(gen_mesher.Cache().Generation() == 20,
+         "a Build of snapshot N restores generation N before reading light");
+  Expect(MeshesMatchCold(gen_n, cache_sections, warm_meshes),
+         "snapshot N remesh after N+1 still matches a cold remesh of N");
+
+  domain::World wall_world;
+  wall_world.AddVoxel(domain::Vec3i{0, 0, 0}, 6, {}, domain::VoxelTypeId::Plain,
+                      domain::Emissive{255, 0, 0, 15});
+  const auto wall_id =
+      wall_world.AddVoxel(domain::Vec3i{8, 0, 0}, 6, {},
+                          domain::VoxelTypeId::Plain);
+  adapters::NaiveMesher wall_mesher;
+  const auto wall_before =
+      application::CaptureWorldSnapshot(wall_world, 1);
+  wall_mesher.PrepareSnapshot(wall_before.voxels, 1);
+  const domain::Vec3i behind_wall{16, 0, 0};
+  const domain::LightRgb blocked_before = wall_mesher.Cache().At(behind_wall);
+  Expect(wall_id.has_value() &&
+             wall_world.Push(*wall_id, domain::Vec3i{0, 1, 0}),
+         "wall between lamp and floor cell can move");
+  const auto wall_after = application::CaptureWorldSnapshot(wall_world, 2);
+  wall_mesher.PrepareSnapshot(wall_after.voxels, 2);
+  const domain::LightRgb blocked_after = wall_mesher.Cache().At(behind_wall);
+  const domain::LightRgb cold_after =
+      domain::SampleLight(wall_after.voxels, behind_wall);
+  Expect(blocked_after.r == cold_after.r && blocked_after.g == cold_after.g &&
+             blocked_after.b == cold_after.b,
+         "moved wall updates cached light for the shadowed cell");
+  Expect(blocked_before.r != blocked_after.r ||
+             blocked_before.g != blocked_after.g ||
+             blocked_before.b != blocked_after.b,
+         "reusing the old wall sample is a failure");
+
+  domain::World moved_lamp;
+  const auto moved_lamp_id = moved_lamp.AddVoxel(
+      domain::Vec3i{0, 0, 0}, 6, {}, domain::VoxelTypeId::Plain,
+      domain::Emissive{0, 255, 0, 15});
+  adapters::NaiveMesher moved_lamp_mesher;
+  const auto lamp_pose = application::CaptureWorldSnapshot(moved_lamp, 1);
+  moved_lamp_mesher.PrepareSnapshot(lamp_pose.voxels, 1);
+  const domain::Vec3i stay_cutoff{96, 0, 0};
+  const domain::LightRgb falloff_before =
+      moved_lamp_mesher.Cache().At(stay_cutoff);
+  Expect(moved_lamp_id.has_value() &&
+             moved_lamp.Push(*moved_lamp_id, domain::Vec3i{1, 0, 0}),
+         "lamp can move by one cell");
+  const auto lamp_pose_after =
+      application::CaptureWorldSnapshot(moved_lamp, 2);
+  moved_lamp_mesher.PrepareSnapshot(lamp_pose_after.voxels, 2);
+  const domain::LightRgb falloff_after =
+      moved_lamp_mesher.Cache().At(stay_cutoff);
+  const domain::LightRgb falloff_cold =
+      domain::SampleLight(lamp_pose_after.voxels, stay_cutoff);
+  Expect(falloff_after.g == falloff_cold.g,
+         "moved lamp updates cached falloff under LampFalloff");
+  Expect(falloff_before.g != falloff_after.g,
+         "one-cell lamp move changes falloff on a cell that stays in cutoff");
+
+  adapters::MemoryWorldStore lamp_split_store;
+  application::CreateDemoWorld(lamp_split_store).Execute();
+  adapters::NaiveMesher split_mesher;
+  const auto split_first =
+      application::CaptureWorldSnapshot(lamp_split_store.GetWorld(), 30);
+  RemeshOccupied(split_mesher, cache_sections, split_first, warm_meshes);
+  const domain::VoxelId split_lamp_id =
+      VoxelAt(lamp_split_store.GetWorld(), domain::Vec3i{128, 32, 128});
+  const auto split_children = lamp_split_store.GetWorld().Split(split_lamp_id);
+  Expect(split_children.has_value(), "demo lamp crate can split");
+  const auto split_snap =
+      application::CaptureWorldSnapshot(lamp_split_store.GetWorld(), 31);
+  const auto split_started = std::chrono::steady_clock::now();
+  RemeshOccupied(split_mesher, cache_sections, split_snap, warm_meshes);
+  const double split_ms = ElapsedMs(split_started);
+  std::cout << "warmed lamp split remesh " << split_ms << " ms\n";
+  Expect(MeshesMatchCold(split_snap, cache_sections, warm_meshes),
+         "warmed lamp split remesh matches a cold remesh");
+  Expect(split_children.has_value() &&
+             lamp_split_store.GetWorld()
+                 .Merge(split_children->front())
+                 .has_value(),
+         "split lamp children can merge");
+  const auto merge_snap =
+      application::CaptureWorldSnapshot(lamp_split_store.GetWorld(), 32);
+  const auto merge_started = std::chrono::steady_clock::now();
+  RemeshOccupied(split_mesher, cache_sections, merge_snap, warm_meshes);
+  const double merge_ms = ElapsedMs(merge_started);
+  std::cout << "warmed lamp merge remesh " << merge_ms << " ms\n";
+  Expect(MeshesMatchCold(merge_snap, cache_sections, warm_meshes),
+         "warmed lamp merge remesh matches a cold remesh");
+
+  domain::World cover_world;
+  cover_world.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  const auto cover_neighbor =
+      cover_world.AddVoxel(domain::Vec3i{32, 0, 0}, 2, {});
+  Expect(cover_neighbor.has_value() &&
+             cover_world.Push(*cover_neighbor, domain::Vec3i{0, 1, 0}),
+         "cached covering neighbor can slide by one grid unit");
+  adapters::NaiveMesher cover_mesher;
+  const auto cover_snap = application::CaptureWorldSnapshot(cover_world, 1);
+  cover_mesher.PrepareSnapshot(cover_snap.voxels, 1);
+  const auto cover_mesh = cover_mesher.Build(
+      application::SectionId{0, 0, 0}, cover_snap.voxels, 1);
+  bool cover_open = false;
+  for (std::size_t i = 0; i + 5 < cover_mesh.indices.size(); i += 6) {
+    const auto& a = cover_mesh.vertices[cover_mesh.indices[i]];
+    const auto& b = cover_mesh.vertices[cover_mesh.indices[i + 1]];
+    const auto& c = cover_mesh.vertices[cover_mesh.indices[i + 2]];
+    const auto& d = cover_mesh.vertices[cover_mesh.indices[i + 5]];
+    if (a.x != 32.0f || b.x != 32.0f || c.x != 32.0f || d.x != 32.0f) {
+      continue;
+    }
+    const float ymin = std::min(std::min(a.y, b.y), std::min(c.y, d.y));
+    const float ymax = std::max(std::max(a.y, b.y), std::max(c.y, d.y));
+    const float zmin = std::min(std::min(a.z, b.z), std::min(c.z, d.z));
+    const float zmax = std::max(std::max(a.z, b.z), std::max(c.z, d.z));
+    cover_open = cover_open ||
+                 (24.0f > ymin && 24.0f < ymax && 10.0f > zmin && 10.0f < zmax);
+  }
+  Expect(cover_open,
+         "covering after the cached remesh still shows the uncovered part of a shifted face");
+
+  bool saw_light_updated = false;
+  for (const domain::WorldChange& change : top_moved.changes) {
+    saw_light_updated =
+        saw_light_updated || change.kind == domain::ChangeKind::LightUpdated;
+  }
+  Expect(saw_light_updated,
+         "top-crate move still journals LightUpdated for presentation");
+  RemeshOccupied(warm_mesher, cache_sections, top_moved, warm_meshes);
+  Expect(MeshesMatchCold(top_moved, cache_sections, warm_meshes),
+         "cache invalidation that ignores LightUpdated matches cold remesh");
+
+  adapters::MemoryWorldStore worker_store;
+  application::CreateDemoWorld(worker_store).Execute();
+  adapters::NaiveMesher worker_mesher;
+  adapters::SectionIndex worker_sections;
+  const auto worker_first =
+      application::CaptureWorldSnapshot(worker_store.GetWorld(), 40);
+  std::vector<application::SectionMesh> worker_meshes;
+  RemeshOccupied(worker_mesher, worker_sections, worker_first, worker_meshes);
+  const domain::VoxelId worker_crate =
+      VoxelAt(worker_store.GetWorld(), domain::Vec3i{192, 64, 160});
+  Expect(worker_store.GetWorld().Push(worker_crate, domain::Vec3i{1, 0, 0}),
+         "mesh worker crate can move");
+  const auto worker_moved =
+      application::CaptureWorldSnapshot(worker_store.GetWorld(), 41);
+  auto worker_ptr =
+      std::make_shared<application::WorldSnapshot>(worker_moved);
+  application::MeshRuntime worker_runtime(worker_sections, worker_mesher);
+  worker_runtime.Start();
+  const auto worker_started = std::chrono::steady_clock::now();
+  for (const auto id : OccupiedDemoSections()) {
+    worker_runtime.Submit(worker_ptr, id, worker_moved.generation);
+  }
+  std::vector<application::MeshResult> worker_ready;
+  for (int i = 0; i < 2000 && worker_ready.size() < 4; ++i) {
+    auto batch = worker_runtime.DrainReady();
+    worker_ready.insert(worker_ready.end(), batch.begin(), batch.end());
+    if (worker_ready.size() < 4) {
+      std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+  }
+  const double worker_ms = ElapsedMs(worker_started);
+  std::cout << "mesh worker top-crate remesh " << worker_ms << " ms\n";
+  Expect(worker_ready.size() == 4, "mesh worker returns four occupied sections");
+  worker_runtime.Stop();
+  Expect(!worker_runtime.HasLiveThread(),
+         "stopping the mesh runtime joins the worker and sample pool");
+  warm_mesher.StopSamplePool();
 
   if (failures != 0) {
     std::cerr << failures << " checks failed\n";
