@@ -18,6 +18,7 @@ class GlfwSessionHost final : public ISessionHost {
   FrameInput SampleInput() override;
   UiInput SampleUi() override;
   void SetMenuOpen(bool open) override;
+  void RequestClose() override;
   bool ShowTouchHud() const override;
   std::vector<application::HudRect> TouchHud() const override;
 

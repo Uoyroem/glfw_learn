@@ -103,6 +103,12 @@ extern "C" void android_main(android_app* app) {
                                         host);
         gpu.reset();
         surface.reset();
+        if (host.WantsExit()) {
+          while (app->destroyRequested == 0) {
+            host.PollEvents();
+          }
+          break;
+        }
       } catch (const std::exception& error) {
         __android_log_print(ANDROID_LOG_ERROR, "glfw_learn", "%s",
                             error.what());

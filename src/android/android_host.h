@@ -28,6 +28,8 @@ class AndroidSessionHost final : public ISessionHost {
   UiInput SampleUi() override;
   void SetAiming(bool aiming) override;
   void SetMenuOpen(bool open) override;
+  void RequestClose() override;
+  bool WantsExit() const { return exit_requested_; }
   bool ShowTouchHud() const override;
   std::vector<application::HudRect> TouchHud() const override;
 
@@ -38,6 +40,7 @@ class AndroidSessionHost final : public ISessionHost {
   adapters::TouchControls touch_;
   std::function<void()> on_window_closed_;
   bool stop_ = false;
+  bool exit_requested_ = false;
   bool active_ = false;
   bool menu_open_ = false;
   bool ui_down_ = false;

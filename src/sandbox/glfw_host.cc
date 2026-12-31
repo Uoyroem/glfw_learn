@@ -39,6 +39,8 @@ UiInput GlfwSessionHost::SampleUi() {
   return ui;
 }
 
+void GlfwSessionHost::RequestClose() { window_.RequestClose(); }
+
 void GlfwSessionHost::SetMenuOpen(bool open) {
   if (menu_open_ == open) {
     return;

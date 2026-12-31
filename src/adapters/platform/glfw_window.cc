@@ -95,6 +95,8 @@ bool GlfwWindow::ShouldClose() const {
   return glfwWindowShouldClose(window_);
 }
 
+void GlfwWindow::RequestClose() { glfwSetWindowShouldClose(window_, GLFW_TRUE); }
+
 void GlfwWindow::PollEvents() const { glfwPollEvents(); }
 
 bool GlfwWindow::KeyPressed(int key) const {

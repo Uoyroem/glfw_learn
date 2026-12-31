@@ -38,6 +38,7 @@ class LightSampleCache {
   void StopPool();
 
   void Sync(const std::vector<Voxel>& voxels, std::uint64_t generation);
+  void Clear();
   LightRgb At(Vec3i cell);
   void SetReadOnly(bool read_only);
   void BeginSamplePass();

@@ -1,5 +1,6 @@
 #include "android/android_host.h"
 
+#include <android/native_activity.h>
 #include <android/native_window.h>
 
 #include "glfw_learn/ui/menu.h"
@@ -170,6 +171,14 @@ UiInput AndroidSessionHost::SampleUi() {
   ui.pressed = ui_down_ && !ui_was_down_;
   ui_was_down_ = ui_down_;
   return ui;
+}
+
+void AndroidSessionHost::RequestClose() {
+  exit_requested_ = true;
+  stop_ = true;
+  if (app_ != nullptr && app_->activity != nullptr) {
+    ANativeActivity_finish(app_->activity);
+  }
 }
 
 void AndroidSessionHost::SetMenuOpen(bool open) {

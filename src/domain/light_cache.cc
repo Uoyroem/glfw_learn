@@ -528,6 +528,19 @@ bool LightSampleCache::TryGet(Vec3i cell, LightRgb& light) const {
   return true;
 }
 
+void LightSampleCache::Clear() {
+  cells_.clear();
+  voxels_.clear();
+  by_id_.clear();
+  sampler_.reset();
+  changed_volumes_.clear();
+  changed_union_ = {};
+  has_changed_union_ = false;
+  generation_ = 0;
+  primed_ = false;
+  stats_ = {};
+}
+
 void LightSampleCache::CollectCells(std::vector<Vec3i>& cells) const {
   cells.clear();
   cells.reserve(cells_.size());

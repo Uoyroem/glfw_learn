@@ -15,6 +15,7 @@
 #include "glfw_learn/application/world_snapshot.h"
 #include "glfw_learn/domain/world.h"
 #include "glfw_learn/sandbox/camera.h"
+#include "glfw_learn/sandbox/fps_meter.h"
 #include "glfw_learn/sandbox/push_direction.h"
 #include "glfw_learn/ui/menu.h"
 
@@ -23,9 +24,6 @@ namespace {
 
 constexpr float kPickDistance =
     static_cast<float>(domain::CellsFromMeters(domain::kAimMeters));
-constexpr float kCameraMetersPerSecond =
-    static_cast<float>(domain::kCameraSpeedMps);
-
 bool RayHitsAabb(float ox, float oy, float oz, float dx, float dy, float dz,
                  const domain::Aabb& box, float max_distance, float& hit) {
   float tmin = 0.0f;
@@ -101,11 +99,15 @@ void RunSession(application::IWorldStore& store,
   application::PresentationRuntime presentation(sections, mesher, gpu);
   application::PushMachine push_machine;
   ui::Menu menu;
+  FpsMeter fps_meter;
+  bool applied_lighting_grid = menu.CurrentSettings().lighting_grid;
+  int applied_light_quality = menu.CurrentSettings().light_quality;
+  mesher.SetLighting(applied_lighting_grid, applied_light_quality);
 
   const int initial_height = host.Height() > 0 ? host.Height() : 1;
   const float aspect = static_cast<float>(std::max(host.Width(), 1)) /
                        static_cast<float>(initial_height);
-  Camera camera(aspect, kCameraMetersPerSecond, 0.12f);
+  Camera camera(aspect, menu.CurrentSettings().camera_speed_mps, 0.12f);
 
   float last_time = host.TimeSeconds();
   bool painted = false;
@@ -158,11 +160,25 @@ void RunSession(application::IWorldStore& store,
       }
       last_time = now;
       menu.Resize(static_cast<float>(width), static_cast<float>(height));
+      menu.SetFps(fps_meter.Fps());
       const UiInput ui = host.SampleUi();
       if (ui.toggle) {
         menu.Toggle();
       }
       const ui::MenuAction action = menu.Pointer(ui.x, ui.y, ui.pressed);
+      if (action == ui::MenuAction::Exit) {
+        host.RequestClose();
+      }
+      camera.SetSpeed(menu.CurrentSettings().camera_speed_mps);
+      if (menu.CurrentSettings().lighting_grid != applied_lighting_grid ||
+          menu.CurrentSettings().light_quality != applied_light_quality) {
+        applied_lighting_grid = menu.CurrentSettings().lighting_grid;
+        applied_light_quality = menu.CurrentSettings().light_quality;
+        mesher.SetLighting(applied_lighting_grid, applied_light_quality);
+        if (const auto lighting_snapshot = latest_snapshot()) {
+          presentation.InvalidateMeshes(*lighting_snapshot);
+        }
+      }
       host.SetMenuOpen(menu.Open());
 
       FrameInput input = host.SampleInput();
@@ -198,11 +214,6 @@ void RunSession(application::IWorldStore& store,
         painted = true;
       }
 
-      if (looked.has_value() && action == ui::MenuAction::Split) {
-        runtime.QueueSplit(*looked);
-      } else if (looked.has_value() && action == ui::MenuAction::Merge) {
-        runtime.QueueMerge(*looked);
-      }
       if (looked.has_value() && input.impact_force > 0 &&
           input.impact_force != last_impact_force) {
         runtime.QueueImpact(*looked, input.impact_force);
@@ -272,6 +283,7 @@ void RunSession(application::IWorldStore& store,
       overlay.insert(overlay.end(), menu_rects.begin(), menu_rects.end());
       renderer.DrawOverlay(overlay);
       renderer.EndFrame();
+      fps_meter.OnDrawnFrame(host.TimeSeconds());
       host.PollEvents();
     }
   } catch (...) {
