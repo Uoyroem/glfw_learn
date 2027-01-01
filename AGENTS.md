@@ -25,7 +25,7 @@ The menu lives in the `ui` layer. That layer does not know GLFW or Android: it r
 ## Always-on rules
 
 - Grid resolution is `kGridResolution`, currently 64. There are six levels, size 2 through 64. Move step `kGridStep` is 1 cell of that grid. Level 1 gives size 2 and is 0.5 m, so 1 m is 64 cells now. A larger size is a smaller voxel.
-- A voxel moves only by a grid step on one axis. Player push follows camera horizontal, including diagonal. A physics chain shove is allowed only when the initiator mass is at least every other chain member. Equal masses still copy speed. A heavier member cancels the step with no rebound.
+- A voxel moves only by a grid step on one axis. Player push follows camera horizontal, including diagonal. A physics chain shove shares momentum by mass and speed. A cell step happens only when the remainder reaches one cell. A heavier voxel then moves more slowly. A lighter voxel keeps its post-contact speed. There is no elastic bounce.
 - After the physics worker starts, the main thread does not call `GetWorld()`, `DrainChanges()`, `StepPhysics`, `Push`, `Impact`, `Split`, `Merge`, or `SetFace`.
 - Do not add ImGui yet.
 - On Android, never wait forever for a frame, a Vulkan signal, a physics snapshot, or the mesh worker. Do not leave the loop because of `VK_SUBOPTIMAL_KHR`.

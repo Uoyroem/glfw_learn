@@ -243,11 +243,35 @@ bool World::GatherPushChain(VoxelId id, Vec3i delta,
   return true;
 }
 
-bool World::PushChain(VoxelId id, Vec3i delta, std::vector<VoxelId>& moved) {
-  moved.clear();
-  std::vector<VoxelId> group;
-  if (!GatherPushChain(id, delta, group)) {
+bool World::ShiftOccupancy(const std::vector<VoxelId>& group, Vec3i delta) {
+  if (!IsGridStep(delta) || group.empty()) {
     return false;
+  }
+
+  std::unordered_set<VoxelId> in_group(group.begin(), group.end());
+  for (const VoxelId moved_id : group) {
+    const auto found = voxels_.find(moved_id);
+    if (found == voxels_.end() || IsStatic(moved_id)) {
+      return false;
+    }
+    const Vec3i next = found->second.origin + delta;
+    if (!IsOnGrid(next)) {
+      return false;
+    }
+    const Aabb dest = Shift(found->second.Bounds(), delta);
+    if (dest.min.y < 0) {
+      return false;
+    }
+    std::vector<VoxelId> candidates;
+    CollectOverlapping(dest, candidates);
+    for (const VoxelId other_id : candidates) {
+      if (in_group.count(other_id) != 0) {
+        continue;
+      }
+      if (Overlaps(dest, voxels_.at(other_id).Bounds())) {
+        return false;
+      }
+    }
   }
 
   for (const VoxelId moved_id : group) {
@@ -259,6 +283,15 @@ bool World::PushChain(VoxelId id, Vec3i delta, std::vector<VoxelId>& moved) {
     const Aabb moved_bounds = Union(old_bounds, voxel.Bounds());
     changes_.push_back(WorldChange{ChangeKind::Moved, moved_id, moved_bounds});
     NoteLightChange(moved_bounds);
+  }
+  return true;
+}
+
+bool World::PushChain(VoxelId id, Vec3i delta, std::vector<VoxelId>& moved) {
+  moved.clear();
+  std::vector<VoxelId> group;
+  if (!GatherPushChain(id, delta, group) || !ShiftOccupancy(group, delta)) {
+    return false;
   }
   moved = std::move(group);
   return true;
