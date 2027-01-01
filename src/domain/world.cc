@@ -189,8 +189,9 @@ bool World::Push(VoxelId id, Vec3i delta) {
   return PushChain(id, delta, moved);
 }
 
-bool World::PushChain(VoxelId id, Vec3i delta, std::vector<VoxelId>& moved) {
-  moved.clear();
+bool World::GatherPushChain(VoxelId id, Vec3i delta,
+                           std::vector<VoxelId>& group) const {
+  group.clear();
   if (!IsGridStep(delta) || voxels_.find(id) == voxels_.end()) {
     return false;
   }
@@ -198,7 +199,6 @@ bool World::PushChain(VoxelId id, Vec3i delta, std::vector<VoxelId>& moved) {
     return false;
   }
 
-  std::vector<VoxelId> group;
   std::unordered_set<VoxelId> in_group;
   std::vector<VoxelId> queue{id};
   in_group.insert(id);
@@ -211,6 +211,7 @@ bool World::PushChain(VoxelId id, Vec3i delta, std::vector<VoxelId>& moved) {
     const Voxel& voxel = voxels_.at(current);
     const Aabb dest = Shift(voxel.Bounds(), delta);
     if (dest.min.y < 0) {
+      group.clear();
       return false;
     }
 
@@ -223,6 +224,7 @@ bool World::PushChain(VoxelId id, Vec3i delta, std::vector<VoxelId>& moved) {
       const Voxel& other = voxels_.at(other_id);
       if (Overlaps(dest, other.Bounds())) {
         if (IsStatic(other_id)) {
+          group.clear();
           return false;
         }
         in_group.insert(other_id);
@@ -234,8 +236,18 @@ bool World::PushChain(VoxelId id, Vec3i delta, std::vector<VoxelId>& moved) {
   for (const VoxelId moved_id : group) {
     const Vec3i next = voxels_.at(moved_id).origin + delta;
     if (!IsOnGrid(next)) {
+      group.clear();
       return false;
     }
+  }
+  return true;
+}
+
+bool World::PushChain(VoxelId id, Vec3i delta, std::vector<VoxelId>& moved) {
+  moved.clear();
+  std::vector<VoxelId> group;
+  if (!GatherPushChain(id, delta, group)) {
+    return false;
   }
 
   for (const VoxelId moved_id : group) {

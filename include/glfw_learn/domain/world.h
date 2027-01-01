@@ -67,6 +67,7 @@ class World {
   void UnbindBody(VoxelId id);
   bool IsStatic(VoxelId id) const;
   bool IsSplittable(VoxelId id) const;
+  bool GatherPushChain(VoxelId id, Vec3i delta, std::vector<VoxelId>& group) const;
   bool PushChain(VoxelId id, Vec3i delta, std::vector<VoxelId>& moved);
   void IndexInsert(VoxelId id, const Aabb& box);
   void IndexErase(VoxelId id, const Aabb& box);

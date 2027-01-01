@@ -572,8 +572,20 @@ int World::StepPhysics(double dt, PushIntent push) {
       int steps = 0;
       while (std::fabs(axis_remainder) >= 1.0 && steps < step_cap) {
         const int sign = axis_remainder > 0.0 ? 1 : -1;
+        const Vec3i delta = AxisDelta(axis, sign);
+        std::vector<VoxelId> preview;
+        bool mass_allows = GatherPushChain(id, delta, preview);
+        if (mass_allows) {
+          const double driver_mass = mass_of(id);
+          for (const VoxelId member : preview) {
+            if (member != id && mass_of(member) > driver_mass) {
+              mass_allows = false;
+              break;
+            }
+          }
+        }
         std::vector<VoxelId> chain;
-        if (!PushChain(id, AxisDelta(axis, sign), chain)) {
+        if (!mass_allows || !PushChain(id, delta, chain)) {
           axis_velocity = 0.0;
           axis_remainder = 0.0;
           break;
