@@ -1080,6 +1080,90 @@ int main() {
   Expect(push_top.Find(*top_rider)->origin.x > 0 &&
              push_top.Find(*top_bottom)->origin.x > 0,
          "gentle push of the top voxel moves the stack");
+  const double calm_two_high_vx = domain::kPushAccel * (20.0 / 60.0);
+  Expect(std::fabs(push_top.BodyOf(*top_rider)->vx - calm_two_high_vx) < 1.0e-6 &&
+             std::fabs(push_top.BodyOf(*top_bottom)->vx - calm_two_high_vx) <
+                 1.0e-6,
+         "calm top push of a two-high stack keeps accelerating");
+  Expect(domain::MetersFromCells(push_top.BodyOf(*top_rider)->vx) > 0.5,
+         "calm top push of a two-high stack does not freeze near 0.10 m/s");
+
+  auto add_plain_stack = [](domain::World& world, int height) {
+    std::vector<domain::VoxelId> ids;
+    for (int i = 0; i < height; ++i) {
+      const auto id = world.AddVoxel(domain::Vec3i{0, i * 32, 0}, 1, {});
+      if (!id.has_value()) {
+        return std::vector<domain::VoxelId>{};
+      }
+      ids.push_back(*id);
+    }
+    return ids;
+  };
+  auto hold_calm = [](domain::World& world, domain::VoxelId id, int steps) {
+    for (int i = 0; i < steps; ++i) {
+      world.StepPhysics(
+          1.0 / 60.0, domain::PushIntent{true, id,
+                                         domain::Vec3i{domain::kGridStep, 0, 0}});
+    }
+  };
+  auto stack_moved_together = [](const domain::World& world,
+                                 const std::vector<domain::VoxelId>& ids) {
+    if (ids.empty() || world.Find(ids.front()) == nullptr) {
+      return false;
+    }
+    const int x = world.Find(ids.front())->origin.x;
+    if (x <= 0) {
+      return false;
+    }
+    for (const domain::VoxelId id : ids) {
+      const domain::Voxel* voxel = world.Find(id);
+      if (voxel == nullptr || voxel->origin.x != x) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  domain::World stack3_top;
+  const auto stack3_top_ids = add_plain_stack(stack3_top, 3);
+  Expect(stack3_top_ids.size() == 3, "three-high top-push stack is created");
+  if (stack3_top_ids.size() == 3) {
+    hold_calm(stack3_top, stack3_top_ids[2], 20);
+  }
+  Expect(stack_moved_together(stack3_top, stack3_top_ids),
+         "calm push of the top voxel moves a three-high stack");
+
+  domain::World stack3_middle;
+  const auto stack3_middle_ids = add_plain_stack(stack3_middle, 3);
+  Expect(stack3_middle_ids.size() == 3,
+         "three-high middle-push stack is created");
+  if (stack3_middle_ids.size() == 3) {
+    hold_calm(stack3_middle, stack3_middle_ids[1], 20);
+  }
+  Expect(stack_moved_together(stack3_middle, stack3_middle_ids),
+         "calm push of the middle voxel moves a three-high stack");
+
+  domain::World stack3_bottom;
+  const auto stack3_bottom_ids = add_plain_stack(stack3_bottom, 3);
+  Expect(stack3_bottom_ids.size() == 3,
+         "three-high bottom-push stack is created");
+  if (stack3_bottom_ids.size() == 3) {
+    hold_calm(stack3_bottom, stack3_bottom_ids[0], 20);
+  }
+  Expect(stack_moved_together(stack3_bottom, stack3_bottom_ids),
+         "calm push of the bottom voxel moves a three-high stack");
+
+  domain::World stack4_top;
+  const auto stack4_top_ids = add_plain_stack(stack4_top, 4);
+  Expect(stack4_top_ids.size() == 4, "four-high top-push stack is created");
+  if (stack4_top_ids.size() == 4) {
+    hold_calm(stack4_top, stack4_top_ids[3], 20);
+  }
+  Expect(stack_moved_together(stack4_top, stack4_top_ids),
+         "calm push of the top voxel moves a four-high stack");
+  Expect(domain::kPushAccelMps2 <
+             domain::kPlainFriction * domain::kGravityMps2,
+         "calm push stays inside plain friction times gravity");
 
   domain::World slip_stack;
   const auto slip_bottom = slip_stack.AddVoxel(domain::Vec3i{0, 0, 0}, 2, {});
