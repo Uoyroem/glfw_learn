@@ -300,7 +300,7 @@ int World::StepPhysics(double dt, PushIntent push) {
     }
 
     if (support_id == 0 || IsStatic(support_id)) {
-      if (driven.count(id) != 0 || impl_->shove_driven.count(id) != 0) {
+      if (driven.count(id) != 0) {
         continue;
       }
       const Friction self = friction_of(id);
@@ -634,7 +634,6 @@ int World::StepPhysics(double dt, PushIntent push) {
           }
           for (const VoxelId member : chain) {
             carried.insert(member);
-            impl_->shove_driven.insert(member);
             const entt::entity member_entity = entity_of(member);
             if (member_entity == entt::null ||
                 !impl_->registry.all_of<Velocity, StepRemainder>(
@@ -677,53 +676,6 @@ int World::StepPhysics(double dt, PushIntent push) {
         }
       }
     }
-  }
-
-  for (auto it = impl_->shove_driven.begin(); it != impl_->shove_driven.end();) {
-    const Voxel* voxel = Find(*it);
-    const entt::entity entity = entity_of(*it);
-    if (voxel == nullptr || entity == entt::null ||
-        !impl_->registry.all_of<Velocity>(entity)) {
-      it = impl_->shove_driven.erase(it);
-      continue;
-    }
-    const Velocity& velocity = impl_->registry.get<Velocity>(entity);
-    bool touching = false;
-    for (int axis = 0; axis < 2 && !touching; ++axis) {
-      for (int sign = -1; sign <= 1 && !touching; sign += 2) {
-        Aabb side = voxel->Bounds();
-        if (axis == 0) {
-          if (sign > 0) {
-            side.min.x = side.max.x;
-            side.max.x += kGridStep;
-          } else {
-            side.max.x = side.min.x;
-            side.min.x -= kGridStep;
-          }
-        } else if (sign > 0) {
-          side.min.z = side.max.z;
-          side.max.z += kGridStep;
-        } else {
-          side.max.z = side.min.z;
-          side.min.z -= kGridStep;
-        }
-        std::vector<VoxelId> candidates;
-        CollectOverlapping(side, candidates);
-        for (const VoxelId other_id : candidates) {
-          if (other_id != *it && !IsStatic(other_id) &&
-              FacesTouch(*voxel, voxels_.at(other_id), axis)) {
-            touching = true;
-            break;
-          }
-        }
-      }
-    }
-    if (!touching || (std::fabs(velocity.x) < 1.0e-9 &&
-                      std::fabs(velocity.z) < 1.0e-9)) {
-      it = impl_->shove_driven.erase(it);
-      continue;
-    }
-    ++it;
   }
 
   for (const VoxelId id : dynamic_ids) {

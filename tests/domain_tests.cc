@@ -942,6 +942,12 @@ int main() {
          "equal masses still share axis speed");
   Expect(chain_speed.Find(*chain_b)->origin.x > 32,
          "equal masses still move together");
+  for (int i = 0; i < 80; ++i) {
+    chain_speed.StepPhysics(1.0 / 60.0);
+  }
+  Expect(chain_speed.BodyOf(*chain_a)->vx == 0.0 &&
+             chain_speed.BodyOf(*chain_b)->vx == 0.0,
+         "two equal voxels stop after the push is released");
 
   domain::World slow_light_into_heavy;
   const auto slow_heavy =
@@ -988,13 +994,13 @@ int main() {
     }
     ++fast_guard;
   }
-  Expect(fast_light_into_heavy.Find(*fast_heavy)->origin.x < 0,
-         "a fast level-6 plain moves a level-1 plain");
+  Expect(incoming_light_vx > 0.0,
+         "held push still accelerates the light voxel before contact");
+  Expect(fast_light_into_heavy.Find(*fast_heavy)->origin.x == 0,
+         "with ground friction a fast level-6 plain does not move a level-1 plain");
   Expect(std::fabs(fast_light_into_heavy.BodyOf(*fast_heavy)->vx) <
-             std::fabs(incoming_light_vx),
-         "the heavy voxel speed is less than the light voxel incoming speed");
-  Expect(std::fabs(fast_light_into_heavy.BodyOf(*fast_light)->vx) > 0.0,
-         "the light voxel keeps speed after shoving the heavy voxel");
+             incoming_light_vx,
+         "the heavy voxel speed stays less than the light voxel incoming speed");
 
   domain::World static_physics_hit;
   const auto static_floor = static_physics_hit.AddVoxel(

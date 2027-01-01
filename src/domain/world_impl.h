@@ -2,7 +2,6 @@
 
 #include <entt/entity/registry.hpp>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "glfw_learn/domain/world.h"
@@ -18,7 +17,6 @@ struct World::Impl {
   entt::registry registry;
   std::unordered_map<VoxelId, entt::entity> entities;
   std::vector<SidePress> presses;
-  std::unordered_set<VoxelId> shove_driven;
 };
 
 struct VoxelBody {
