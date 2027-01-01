@@ -939,7 +939,86 @@ int main() {
   }
   Expect(chain_speed.Find(*chain_a)->origin.x > 0, "held push moves the chain");
   Expect(chain_speed.BodyOf(*chain_b)->vx == chain_speed.BodyOf(*chain_a)->vx,
-         "successful chain push copies axis speed");
+         "equal masses still share axis speed");
+  Expect(chain_speed.Find(*chain_b)->origin.x > 32,
+         "equal masses still move together");
+  for (int i = 0; i < 80; ++i) {
+    chain_speed.StepPhysics(1.0 / 60.0);
+  }
+  Expect(chain_speed.BodyOf(*chain_a)->vx == 0.0 &&
+             chain_speed.BodyOf(*chain_b)->vx == 0.0,
+         "two equal voxels stop after the push is released");
+
+  domain::World slow_light_into_heavy;
+  const auto slow_heavy =
+      slow_light_into_heavy.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  const auto slow_light =
+      slow_light_into_heavy.AddVoxel(domain::Vec3i{32, 0, 0}, 6, {});
+  Expect(slow_heavy.has_value() && slow_light.has_value(),
+         "slow level-6 and level-1 plains exist");
+  int slow_guard = 0;
+  while (slow_guard < 12) {
+    slow_light_into_heavy.StepPhysics(
+        1.0 / 60.0,
+        domain::PushIntent{true, *slow_light,
+                           domain::Vec3i{-domain::kGridStep, 0, 0}});
+    ++slow_guard;
+  }
+  Expect(slow_light_into_heavy.BodyOf(*slow_light)->vx < 0.0,
+         "slow calm push still accelerates the aimed light voxel");
+  Expect(slow_light_into_heavy.Find(*slow_heavy)->origin.x == 0,
+         "a slow light push does not have to move the heavy voxel on the first contact");
+
+  domain::World fast_light_into_heavy;
+  const auto fast_heavy =
+      fast_light_into_heavy.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {});
+  const auto fast_light =
+      fast_light_into_heavy.AddVoxel(domain::Vec3i{48, 0, 0}, 6, {});
+  Expect(fast_heavy.has_value() && fast_light.has_value(),
+         "fast level-6 and level-1 plains exist");
+  Expect(fast_light_into_heavy.BodyOf(*fast_light)->mass <
+             fast_light_into_heavy.BodyOf(*fast_heavy)->mass,
+         "level-6 plain is lighter than level-1 plain");
+  double incoming_light_vx = 0.0;
+  int fast_guard = 0;
+  while (fast_light_into_heavy.Find(*fast_heavy)->origin.x == 0 &&
+         fast_guard < 2400) {
+    fast_light_into_heavy.StepPhysics(
+        1.0 / 60.0,
+        domain::PushIntent{true, *fast_light,
+                           domain::Vec3i{-domain::kGridStep, 0, 0}});
+    if (fast_light_into_heavy.Find(*fast_heavy)->origin.x == 0) {
+      incoming_light_vx =
+          std::max(incoming_light_vx,
+                   std::fabs(fast_light_into_heavy.BodyOf(*fast_light)->vx));
+    }
+    ++fast_guard;
+  }
+  Expect(incoming_light_vx > 0.0,
+         "held push still accelerates the light voxel before contact");
+  Expect(fast_light_into_heavy.Find(*fast_heavy)->origin.x == 0,
+         "with ground friction a fast level-6 plain does not move a level-1 plain");
+  Expect(std::fabs(fast_light_into_heavy.BodyOf(*fast_heavy)->vx) <
+             incoming_light_vx,
+         "the heavy voxel speed stays less than the light voxel incoming speed");
+
+  domain::World static_physics_hit;
+  const auto static_floor = static_physics_hit.AddVoxel(
+      domain::Vec3i{0, 0, 0}, 1, {}, domain::VoxelTypeId::Ground);
+  const auto static_crate = static_physics_hit.AddVoxel(
+      domain::Vec3i{32, 0, 0}, 1, {}, domain::VoxelTypeId::Crate);
+  Expect(static_floor.has_value() && static_crate.has_value(),
+         "static physics hit bodies exist");
+  int static_guard = 0;
+  while (static_guard < 40) {
+    static_physics_hit.StepPhysics(
+        0.05, domain::PushIntent{true, *static_crate,
+                                 domain::Vec3i{-domain::kGridStep, 0, 0}});
+    ++static_guard;
+  }
+  Expect(static_physics_hit.Find(*static_floor)->origin.x == 0 &&
+             static_physics_hit.Find(*static_crate)->origin.x == 32,
+         "static hit still stops");
 
   domain::World mass_edit;
   const auto edited = mass_edit.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {},

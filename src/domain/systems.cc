@@ -23,7 +23,31 @@ double& AxisValue(Velocity& velocity, Axis axis) {
   return velocity.y;
 }
 
+double AxisValue(const Velocity& velocity, Axis axis) {
+  switch (axis) {
+    case Axis::Y:
+      return velocity.y;
+    case Axis::X:
+      return velocity.x;
+    case Axis::Z:
+      return velocity.z;
+  }
+  return velocity.y;
+}
+
 double& AxisValue(StepRemainder& remainder, Axis axis) {
+  switch (axis) {
+    case Axis::Y:
+      return remainder.y;
+    case Axis::X:
+      return remainder.x;
+    case Axis::Z:
+      return remainder.z;
+  }
+  return remainder.y;
+}
+
+double AxisValue(const StepRemainder& remainder, Axis axis) {
   switch (axis) {
     case Axis::Y:
       return remainder.y;
@@ -78,6 +102,7 @@ bool FacesTouch(const Voxel& a, const Voxel& b, int axis) {
   const bool x_overlap = aa.min.x < bb.max.x && aa.max.x > bb.min.x;
   return x_overlap && (aa.max.z == bb.min.z || bb.max.z == aa.min.z);
 }
+
 
 }  // namespace
 
@@ -572,8 +597,63 @@ int World::StepPhysics(double dt, PushIntent push) {
       int steps = 0;
       while (std::fabs(axis_remainder) >= 1.0 && steps < step_cap) {
         const int sign = axis_remainder > 0.0 ? 1 : -1;
+        const Vec3i delta = AxisDelta(axis, sign);
         std::vector<VoxelId> chain;
-        if (!PushChain(id, AxisDelta(axis, sign), chain)) {
+        if (!GatherPushChain(id, delta, chain)) {
+          axis_velocity = 0.0;
+          axis_remainder = 0.0;
+          break;
+        }
+
+        double shared_velocity = axis_velocity;
+        double shared_remainder = axis_remainder;
+        if (chain.size() > 1) {
+          double mass_sum = 0.0;
+          double momentum = 0.0;
+          double remainder_sum = 0.0;
+          for (const VoxelId member : chain) {
+            const entt::entity member_entity = entity_of(member);
+            if (member_entity == entt::null ||
+                !impl_->registry.all_of<Velocity, StepRemainder>(
+                    member_entity)) {
+              continue;
+            }
+            const double mass = mass_of(member);
+            mass_sum += mass;
+            momentum +=
+                mass * AxisValue(impl_->registry.get<Velocity>(member_entity),
+                                 axis);
+            remainder_sum +=
+                mass *
+                AxisValue(impl_->registry.get<StepRemainder>(member_entity),
+                          axis);
+          }
+          if (mass_sum > 0.0) {
+            shared_velocity = momentum / mass_sum;
+            shared_remainder = remainder_sum / mass_sum;
+          }
+          for (const VoxelId member : chain) {
+            carried.insert(member);
+            const entt::entity member_entity = entity_of(member);
+            if (member_entity == entt::null ||
+                !impl_->registry.all_of<Velocity, StepRemainder>(
+                    member_entity)) {
+              continue;
+            }
+            AxisValue(impl_->registry.get<Velocity>(member_entity), axis) =
+                shared_velocity;
+            AxisValue(impl_->registry.get<StepRemainder>(member_entity), axis) =
+                shared_remainder;
+          }
+          axis_velocity = shared_velocity;
+          axis_remainder = shared_remainder;
+          if (std::fabs(shared_remainder) < 1.0 ||
+              shared_remainder * static_cast<double>(sign) <= 0.0) {
+            break;
+          }
+        }
+
+        if (!ShiftOccupancy(chain, delta)) {
           axis_velocity = 0.0;
           axis_remainder = 0.0;
           break;
@@ -591,8 +671,8 @@ int World::StepPhysics(double dt, PushIntent push) {
               !impl_->registry.all_of<Velocity, StepRemainder>(other)) {
             continue;
           }
-          AxisValue(impl_->registry.get<Velocity>(other), axis) = axis_velocity;
-          AxisValue(impl_->registry.get<StepRemainder>(other), axis) = 0.0;
+          AxisValue(impl_->registry.get<StepRemainder>(other), axis) =
+              axis_remainder;
         }
       }
     }
