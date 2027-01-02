@@ -1,6 +1,7 @@
 #include "glfw_learn/domain/light_cache.h"
 
 #include <algorithm>
+#include <atomic>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -183,9 +184,36 @@ const Voxel* LightSampleCache::FindLamp(VoxelId id) const {
   return voxel;
 }
 
+void LightSampleCache::IndexChangedVolumes() {
+  changed_buckets_.clear();
+  for (std::size_t i = 0; i < changed_volumes_.size(); ++i) {
+    const Aabb& box = changed_volumes_[i];
+    const int max_x = LightFloorDiv(box.max.x - 1, kOverlapCell);
+    const int max_y = LightFloorDiv(box.max.y - 1, kOverlapCell);
+    const int max_z = LightFloorDiv(box.max.z - 1, kOverlapCell);
+    for (int z = LightFloorDiv(box.min.z, kOverlapCell); z <= max_z; ++z) {
+      for (int y = LightFloorDiv(box.min.y, kOverlapCell); y <= max_y; ++y) {
+        for (int x = LightFloorDiv(box.min.x, kOverlapCell); x <= max_x; ++x) {
+          changed_buckets_[LightCellKey(x, y, z)].push_back(i);
+        }
+      }
+    }
+  }
+}
+
 bool LightSampleCache::CellInChangedVolume(Vec3i cell) const {
-  for (const Aabb& box : changed_volumes_) {
-    if (Contains(box, cell)) {
+  if (!has_changed_union_ || !Contains(changed_union_, cell)) {
+    return false;
+  }
+  const auto bucket = changed_buckets_.find(
+      LightCellKey(LightFloorDiv(cell.x, kOverlapCell),
+                   LightFloorDiv(cell.y, kOverlapCell),
+                   LightFloorDiv(cell.z, kOverlapCell)));
+  if (bucket == changed_buckets_.end()) {
+    return false;
+  }
+  for (const std::size_t index : bucket->second) {
+    if (Contains(changed_volumes_[index], cell)) {
       return true;
     }
   }
@@ -211,7 +239,6 @@ void LightSampleCache::FillCell(LightSampler& sampler, Vec3i cell,
                                 CachedCell& cached) {
   cached.cell = cell;
   cached.sources = sampler.ComputeSources(cell);
-  cached.sampled = false;
   cached.drop = false;
 }
 
@@ -338,6 +365,7 @@ void LightSampleCache::Sync(const std::vector<Voxel>& voxels,
     }
     has_changed_union_ = true;
   }
+  IndexChangedVolumes();
 
   voxels_ = voxels;
   generation_ = generation;
@@ -365,15 +393,17 @@ void LightSampleCache::Sync(const std::vector<Voxel>& voxels,
     items.push_back(&cached);
   }
 
+  // Names this voxel list for the per-thread samplers. A generation is not
+  // enough: the caller may sync another list under the same number.
+  static std::atomic<std::uint64_t> next_serial{1};
+  const std::uint64_t serial = next_serial.fetch_add(1);
   std::mutex stats_mutex;
   ParallelFor(items.size(), [&](std::size_t begin, std::size_t end) {
     thread_local std::unique_ptr<LightSampler> local;
-    thread_local std::uint64_t local_generation = 0;
-    thread_local const std::vector<Voxel>* local_voxels = nullptr;
-    if (!local || local_generation != generation_ || local_voxels != &voxels_) {
+    thread_local std::uint64_t local_serial = 0;
+    if (!local || local_serial != serial) {
       local = std::make_unique<LightSampler>(voxels_);
-      local_generation = generation_;
-      local_voxels = &voxels_;
+      local_serial = serial;
     }
     LightCacheStats local_stats;
     for (std::size_t i = begin; i < end; ++i) {
@@ -499,23 +529,37 @@ LightRgb LightSampleCache::At(Vec3i cell) {
   }
   found->second.cell = cell;
   found->second.key = key;
-  found->second.sampled = true;
+  if (in_pass_ && found->second.pass != pass_) {
+    found->second.pass = pass_;
+    found->second.owner = pass_owner_;
+    pass_cells_.push_back(key);
+  }
   return found->second.sources.combined;
 }
 
-void LightSampleCache::BeginSamplePass() {
-  for (auto& [_, cached] : cells_) {
-    cached.sampled = false;
-  }
+void LightSampleCache::BeginSamplePass(std::uint64_t owner) {
+  ++pass_;
+  pass_owner_ = owner;
+  pass_cells_.clear();
+  in_pass_ = !read_only_;
 }
 
 void LightSampleCache::EndSamplePass() {
-  for (auto it = cells_.begin(); it != cells_.end();) {
-    if (!it->second.sampled) {
-      it = cells_.erase(it);
-    } else {
-      ++it;
+  if (!in_pass_) {
+    return;
+  }
+  in_pass_ = false;
+  std::vector<std::uint64_t>& owned = owner_cells_[pass_owner_];
+  for (const std::uint64_t key : owned) {
+    const auto found = cells_.find(key);
+    if (found != cells_.end() && found->second.owner == pass_owner_ &&
+        found->second.pass != pass_) {
+      cells_.erase(found);
     }
+  }
+  owned.swap(pass_cells_);
+  if (owned.empty()) {
+    owner_cells_.erase(pass_owner_);
   }
 }
 
@@ -530,6 +574,9 @@ bool LightSampleCache::TryGet(Vec3i cell, LightRgb& light) const {
 
 void LightSampleCache::Clear() {
   cells_.clear();
+  owner_cells_.clear();
+  pass_cells_.clear();
+  in_pass_ = false;
   voxels_.clear();
   by_id_.clear();
   sampler_.reset();

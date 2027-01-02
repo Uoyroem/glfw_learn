@@ -41,7 +41,10 @@ class LightSampleCache {
   void Clear();
   LightRgb At(Vec3i cell);
   void SetReadOnly(bool read_only);
-  void BeginSamplePass();
+  // A pass is one rebuild of one owner, a mesh section. Ending it evicts the
+  // cells that owner sampled last time and no longer needs. Without that the
+  // cache keeps every place a voxel has ever been.
+  void BeginSamplePass(std::uint64_t owner);
   void EndSamplePass();
 
   std::uint64_t Generation() const { return generation_; }
@@ -59,11 +62,13 @@ class LightSampleCache {
     std::uint64_t key = 0;
     Vec3i cell{};
     CellLightSources sources;
-    bool sampled = false;
+    std::uint64_t owner = 0;
+    std::uint64_t pass = 0;
     bool drop = false;
   };
 
   void RebuildSampler();
+  void IndexChangedVolumes();
   void FillCell(LightSampler& sampler, Vec3i cell, CachedCell& cached);
   void RefreshLamp(LightSampler& sampler, Vec3i cell, CachedCell& cached,
                    VoxelId lamp_id);
@@ -82,7 +87,14 @@ class LightSampleCache {
   std::unordered_map<VoxelId, std::size_t> by_id_;
   std::unique_ptr<LightSampler> sampler_;
   std::unordered_map<std::uint64_t, CachedCell> cells_;
+  std::unordered_map<std::uint64_t, std::vector<std::uint64_t>> owner_cells_;
+  std::vector<std::uint64_t> pass_cells_;
+  std::uint64_t pass_ = 0;
+  std::uint64_t pass_owner_ = 0;
+  bool in_pass_ = false;
   std::vector<Aabb> changed_volumes_;
+  // Changed volumes by overlap cell, so a cached cell checks only those near.
+  std::unordered_map<std::uint64_t, std::vector<std::size_t>> changed_buckets_;
   Aabb changed_union_{};
   bool has_changed_union_ = false;
   std::uint64_t generation_ = 0;

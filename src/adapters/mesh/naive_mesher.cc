@@ -6,7 +6,6 @@
 #include <cmath>
 #include <cstdint>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "glfw_learn/adapters/sections/section_index.h"
@@ -51,13 +50,14 @@ class SnapshotIndex {
       for (int z = min_z; z <= max_z; ++z) {
         for (int y = min_y; y <= max_y; ++y) {
           for (int x = min_x; x <= max_x; ++x) {
-            buckets_[CellKey(x, y, z)].push_back(i);
+            buckets_[CellKey(x, y, z)].push_back(Entry{i, box});
           }
         }
       }
     }
   }
 
+  // Voxels that really overlap the box, sorted and without repeats.
   void Collect(const domain::Aabb& box, std::vector<std::size_t>& ids) const {
     ids.clear();
     const int min_x = FloorDiv(box.min.x, domain::kOverlapCell);
@@ -66,7 +66,6 @@ class SnapshotIndex {
     const int max_x = FloorDiv(box.max.x - 1, domain::kOverlapCell);
     const int max_y = FloorDiv(box.max.y - 1, domain::kOverlapCell);
     const int max_z = FloorDiv(box.max.z - 1, domain::kOverlapCell);
-    std::unordered_set<std::size_t> unique;
     for (int z = min_z; z <= max_z; ++z) {
       for (int y = min_y; y <= max_y; ++y) {
         for (int x = min_x; x <= max_x; ++x) {
@@ -74,20 +73,30 @@ class SnapshotIndex {
           if (bucket == buckets_.end()) {
             continue;
           }
-          for (const std::size_t id : bucket->second) {
-            unique.insert(id);
+          for (const Entry& entry : bucket->second) {
+            if (domain::Overlaps(entry.bounds, box)) {
+              ids.push_back(entry.index);
+            }
           }
         }
       }
     }
-    ids.assign(unique.begin(), unique.end());
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
   }
 
   const domain::Voxel& At(std::size_t index) const { return snapshot_[index]; }
 
  private:
+  // Bounds sit next to the index so a query does not look up every voxel of a
+  // crowded cell.
+  struct Entry {
+    std::size_t index = 0;
+    domain::Aabb bounds{};
+  };
+
   const std::vector<domain::Voxel>& snapshot_;
-  std::unordered_map<std::uint64_t, std::vector<std::size_t>> buckets_;
+  std::unordered_map<std::uint64_t, std::vector<Entry>> buckets_;
 };
 
 domain::Aabb FaceProbeBounds(const domain::Voxel& voxel, domain::FaceDir face) {
@@ -542,10 +551,6 @@ void NaiveMesher::SetCacheReadOnly(bool read_only) {
   cache_.SetReadOnly(read_only);
 }
 
-void NaiveMesher::BeginCachedPass() { cache_.BeginSamplePass(); }
-
-void NaiveMesher::EndCachedPass() { cache_.EndSamplePass(); }
-
 application::SectionMesh NaiveMesher::Build(
     application::SectionId id, const std::vector<domain::Voxel>& snapshot,
     std::uint64_t generation) {
@@ -560,6 +565,10 @@ application::SectionMesh NaiveMesher::Build(
   }
   application::SectionMesh mesh;
   const SnapshotIndex index(snapshot);
+  const std::uint64_t owner = CellKey(id.x, id.y, id.z);
+  if (lighting_grid) {
+    cache_.BeginSamplePass(owner);
+  }
   for (const domain::Voxel& voxel : snapshot) {
     if (!VoxelStartsInSection(voxel, id)) {
       continue;
@@ -568,6 +577,9 @@ application::SectionMesh NaiveMesher::Build(
       EmitVisibleFace(mesh, voxel, static_cast<domain::FaceDir>(face), index,
                       cache_, lighting_grid, quality);
     }
+  }
+  if (lighting_grid) {
+    cache_.EndSamplePass();
   }
   return mesh;
 }

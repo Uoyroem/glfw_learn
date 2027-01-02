@@ -21,8 +21,6 @@ class NaiveMesher final : public application::IMesher {
 
   domain::LightSampleCache& Cache() { return cache_; }
   const domain::LightSampleCache& Cache() const { return cache_; }
-  void BeginCachedPass();
-  void EndCachedPass();
 
  private:
   void ApplyLightingEpoch();
