@@ -2,6 +2,7 @@
 
 #include <entt/entity/registry.hpp>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "glfw_learn/domain/world.h"
@@ -17,6 +18,9 @@ struct World::Impl {
   entt::registry registry;
   std::unordered_map<VoxelId, entt::entity> entities;
   std::vector<SidePress> presses;
+  // Dynamic bodies the next step must integrate. Everything else rests: a step
+  // would leave its state as it is.
+  std::unordered_set<VoxelId> awake;
 };
 
 struct VoxelBody {

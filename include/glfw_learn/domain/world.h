@@ -60,6 +60,13 @@ class World {
  private:
   struct Impl;
 
+  // Bounds sit next to the id so an overlap query does not look up every
+  // voxel of a crowded cell.
+  struct BucketEntry {
+    VoxelId id = 0;
+    Aabb bounds{};
+  };
+
   bool OverlapsAny(const Aabb& box, VoxelId ignore = 0) const;
   const Voxel* FindExact(Vec3i origin, int size) const;
   VoxelId Insert(Voxel voxel);
@@ -72,14 +79,18 @@ class World {
   bool PushChain(VoxelId id, Vec3i delta, std::vector<VoxelId>& moved);
   void IndexInsert(VoxelId id, const Aabb& box);
   void IndexErase(VoxelId id, const Aabb& box);
+  // Ids that really overlap the box, sorted and without repeats.
   void CollectOverlapping(const Aabb& box, std::vector<VoxelId>& ids) const;
+  void WakeBody(VoxelId id);
+  // Wakes bodies that rest on, or rested on, a volume that changed.
+  void WakeRiders(const Aabb& before, const Aabb& after);
   void NoteLightChange(Aabb bounds);
   int ApplyImpactEnergy(VoxelId id, double energy, int depth_left);
 
   VoxelId next_id_ = 1;
   EditGrid grid_{};
   std::unordered_map<VoxelId, Voxel> voxels_;
-  std::unordered_map<std::uint64_t, std::vector<VoxelId>> buckets_;
+  std::unordered_map<std::uint64_t, std::vector<BucketEntry>> buckets_;
   std::vector<WorldChange> changes_;
   Aabb light_change_bounds_{};
   bool light_dirty_ = false;
