@@ -1,6 +1,7 @@
 #include "glfw_learn/domain/light_cache.h"
 
 #include <algorithm>
+#include <atomic>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -20,6 +21,10 @@ bool SameLightList(const std::vector<Voxel>& a, const std::vector<Voxel>& b) {
   if (a.size() != b.size()) {
     return false;
   }
+  // Snapshots of one world usually list voxels in the same order.
+  if (std::equal(a.begin(), a.end(), b.begin(), SameLightVoxel)) {
+    return true;
+  }
   std::unordered_map<VoxelId, const Voxel*> right;
   right.reserve(b.size());
   for (const Voxel& voxel : b) {
@@ -32,6 +37,42 @@ bool SameLightList(const std::vector<Voxel>& a, const std::vector<Voxel>& b) {
     }
   }
   return true;
+}
+
+// Plenty for a whole demo world many times over, and a bound on memory.
+constexpr std::size_t kMaxTrackedBlocks = 1u << 18;
+constexpr std::size_t kMinParallelItems = 2048;
+
+int BlockOf(int cell) { return LightFloorDiv(cell, kOverlapCell); }
+
+std::uint64_t BlockKey(Vec3i cell) {
+  return LightCellKey(BlockOf(cell.x), BlockOf(cell.y), BlockOf(cell.z));
+}
+
+std::size_t SlotOf(Vec3i cell) {
+  const auto inside = [](int value) {
+    return static_cast<std::size_t>(value - BlockOf(value) * kOverlapCell);
+  };
+  return (inside(cell.z) * kOverlapCell + inside(cell.y)) * kOverlapCell +
+         inside(cell.x);
+}
+
+template <typename Visit>
+void ForEachBlock(const Aabb& box, Visit&& visit) {
+  const int max_x = BlockOf(box.max.x - 1);
+  const int max_y = BlockOf(box.max.y - 1);
+  const int max_z = BlockOf(box.max.z - 1);
+  for (int z = BlockOf(box.min.z); z <= max_z; ++z) {
+    for (int y = BlockOf(box.min.y); y <= max_y; ++y) {
+      for (int x = BlockOf(box.min.x); x <= max_x; ++x) {
+        visit(LightCellKey(x, y, z));
+      }
+    }
+  }
+}
+
+bool SameReceived(LightRgb a, LightRgb b) {
+  return a.r == b.r && a.g == b.g && a.b == b.b;
 }
 
 }  // namespace
@@ -116,7 +157,7 @@ void LightSampleCache::ParallelFor(
   if (count == 0) {
     return;
   }
-  if (pool_.empty() || count < 2048) {
+  if (pool_.empty() || count < kMinParallelItems) {
     fn(0, count);
     return;
   }
@@ -183,9 +224,144 @@ const Voxel* LightSampleCache::FindLamp(VoxelId id) const {
   return voxel;
 }
 
-bool LightSampleCache::CellInChangedVolume(Vec3i cell) const {
+void LightSampleCache::IndexChangedVolumes() {
+  changed_buckets_.clear();
+  for (std::size_t i = 0; i < changed_volumes_.size(); ++i) {
+    ForEachBlock(changed_volumes_[i], [this, i](std::uint64_t block) {
+      changed_buckets_[block].push_back(i);
+      block_changed_[block] = serial_;
+    });
+  }
+}
+
+LightSampleCache::CachedCell& LightSampleCache::InsertCell(std::uint64_t key,
+                                                           CachedCell cached) {
+  CachedCell& stored = cells_.emplace(key, std::move(cached)).first->second;
+  Block& block = blocks_[BlockKey(stored.cell)];
+  stored.member_index = static_cast<std::uint32_t>(block.members.size());
+  block.members.push_back(&stored);
+  block.slots[SlotOf(stored.cell)] = &stored;
+  return stored;
+}
+
+LightSampleCache::CachedCell* LightSampleCache::FindCell(Vec3i cell) {
+  const std::uint64_t key = BlockKey(cell);
+  if (last_block_ == nullptr || last_block_key_ != key) {
+    const auto found = blocks_.find(key);
+    if (found == blocks_.end()) {
+      return nullptr;
+    }
+    last_block_key_ = key;
+    last_block_ = &found->second;
+  }
+  return last_block_->slots[SlotOf(cell)];
+}
+
+void LightSampleCache::EraseCell(std::uint64_t key) {
+  const auto found = cells_.find(key);
+  if (found == cells_.end()) {
+    return;
+  }
+  const auto block = blocks_.find(BlockKey(found->second.cell));
+  std::vector<CachedCell*>& members = block->second.members;
+  const std::uint32_t index = found->second.member_index;
+  members[index] = members.back();
+  members[index]->member_index = index;
+  members.pop_back();
+  block->second.slots[SlotOf(found->second.cell)] = nullptr;
+  if (members.empty()) {
+    if (last_block_ == &block->second) {
+      last_block_ = nullptr;
+    }
+    blocks_.erase(block);
+  }
+  cells_.erase(found);
+}
+
+bool LightSampleCache::BlockSegmentHitsChanged(Vec3i from, Vec3i to) const {
+  // Rays of a block run beside the ray of its middle cell, at most half a
+  // block away on each axis. One more cell covers rounding.
+  constexpr int kSpread = kOverlapCell / 2 + 1;
+  if (!SegmentHitsBox(from, to, InflateAabb(changed_union_, kSpread))) {
+    return false;
+  }
+  if (changed_volumes_.size() > 32) {
+    return true;
+  }
   for (const Aabb& box : changed_volumes_) {
-    if (Contains(box, cell)) {
+    if (SegmentHitsBox(from, to, InflateAabb(box, kSpread))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Whether any check in Sync could touch a cell of this block. It may say yes
+// when nothing changes, but never no when a cell does.
+bool LightSampleCache::BlockReached(
+    Vec3i block_min, const std::vector<const Voxel*>& changed_lamps,
+    const std::vector<Voxel>& live_lamps) const {
+  if (!has_changed_union_) {
+    return false;
+  }
+  constexpr int kHalf = kOverlapCell / 2;
+  const Aabb box{block_min,
+                 Vec3i{block_min.x + kOverlapCell, block_min.y + kOverlapCell,
+                       block_min.z + kOverlapCell}};
+  if (Overlaps(box, changed_union_)) {
+    return true;
+  }
+  const Vec3i middle{block_min.x + kHalf, block_min.y + kHalf,
+                     block_min.z + kHalf};
+  const auto lamp_reaches = [&middle](const Voxel& lamp) {
+    return LampTouchesCell(middle, InflateAabb(lamp.Bounds(), kHalf + 1),
+                           lamp.emissive);
+  };
+  for (const Voxel* lamp : changed_lamps) {
+    if (lamp_reaches(*lamp)) {
+      return true;
+    }
+  }
+  if (BlockSegmentHitsChanged(middle, SunRayEnd(middle))) {
+    return true;
+  }
+  for (const Voxel& lamp : live_lamps) {
+    if (lamp_reaches(lamp) &&
+        BlockSegmentHitsChanged(ClosestCell(lamp.Bounds(), middle), middle)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool LightSampleCache::ChangedSince(const Aabb& box,
+                                    std::uint64_t serial) const {
+  if (serial < oldest_known_serial_) {
+    return true;
+  }
+  bool changed = false;
+  ForEachBlock(box, [&](std::uint64_t block) {
+    if (!changed) {
+      const auto found = block_changed_.find(block);
+      changed = found != block_changed_.end() && found->second > serial;
+    }
+  });
+  return changed;
+}
+
+bool LightSampleCache::CellInChangedVolume(Vec3i cell) const {
+  if (!has_changed_union_ || !Contains(changed_union_, cell)) {
+    return false;
+  }
+  const auto bucket = changed_buckets_.find(
+      LightCellKey(LightFloorDiv(cell.x, kOverlapCell),
+                   LightFloorDiv(cell.y, kOverlapCell),
+                   LightFloorDiv(cell.z, kOverlapCell)));
+  if (bucket == changed_buckets_.end()) {
+    return false;
+  }
+  for (const std::size_t index : bucket->second) {
+    if (Contains(changed_volumes_[index], cell)) {
       return true;
     }
   }
@@ -211,7 +387,7 @@ void LightSampleCache::FillCell(LightSampler& sampler, Vec3i cell,
                                 CachedCell& cached) {
   cached.cell = cell;
   cached.sources = sampler.ComputeSources(cell);
-  cached.sampled = false;
+  cached.filled = true;
   cached.drop = false;
 }
 
@@ -339,6 +515,13 @@ void LightSampleCache::Sync(const std::vector<Voxel>& voxels,
     has_changed_union_ = true;
   }
 
+  ++serial_;
+  if (block_changed_.size() > kMaxTrackedBlocks) {
+    block_changed_.clear();
+    oldest_known_serial_ = serial_;
+  }
+  IndexChangedVolumes();
+
   voxels_ = voxels;
   generation_ = generation;
   primed_ = true;
@@ -358,23 +541,52 @@ void LightSampleCache::Sync(const std::vector<Voxel>& voxels,
     }
   }
 
-  std::vector<CachedCell*> items;
-  items.reserve(cells_.size());
-  for (auto& [_, cached] : cells_) {
-    cached.drop = false;
-    items.push_back(&cached);
+  std::vector<const Voxel*> moved_lamps;
+  for (const VoxelId id : changed_lamps) {
+    if (const auto old = previous.find(id); old != previous.end()) {
+      moved_lamps.push_back(&old->second);
+    }
+    if (const Voxel* lamp = FindLamp(id)) {
+      moved_lamps.push_back(lamp);
+    }
   }
 
+  std::vector<CachedCell*> items;
+  for (const auto& [_, block] : blocks_) {
+    const Vec3i cell = block.members.front()->cell;
+    const Vec3i block_min{BlockOf(cell.x) * kOverlapCell,
+                          BlockOf(cell.y) * kOverlapCell,
+                          BlockOf(cell.z) * kOverlapCell};
+    // A lamp that appears or goes away changes the lamp list of every cell.
+    if (!lamp_set_changed &&
+        !BlockReached(block_min, moved_lamps, live_lamps)) {
+      stats_.kept += block.members.size();
+      continue;
+    }
+    for (CachedCell* cached : block.members) {
+      if (cached->filled) {
+        cached->drop = false;
+        items.push_back(cached);
+      }
+    }
+  }
+
+  // Names this voxel list for the per-thread samplers. A generation is not
+  // enough: the caller may sync another list under the same number.
+  static std::atomic<std::uint64_t> next_serial{1};
+  const std::uint64_t serial = next_serial.fetch_add(1);
+  const bool inline_run = pool_.empty() || items.size() < kMinParallelItems;
   std::mutex stats_mutex;
   ParallelFor(items.size(), [&](std::size_t begin, std::size_t end) {
     thread_local std::unique_ptr<LightSampler> local;
-    thread_local std::uint64_t local_generation = 0;
-    thread_local const std::vector<Voxel>* local_voxels = nullptr;
-    if (!local || local_generation != generation_ || local_voxels != &voxels_) {
+    thread_local std::uint64_t local_serial = 0;
+    if (!inline_run && (!local || local_serial != serial)) {
       local = std::make_unique<LightSampler>(voxels_);
-      local_generation = generation_;
-      local_voxels = &voxels_;
+      local_serial = serial;
     }
+    // A small batch runs on this thread and can use the sampler built above.
+    LightSampler& sampler = inline_run ? *sampler_ : *local;
+    std::vector<std::uint64_t> changed_blocks;
     LightCacheStats local_stats;
     for (std::size_t i = begin; i < end; ++i) {
       CachedCell& cached = *items[i];
@@ -413,7 +625,7 @@ void LightSampleCache::Sync(const std::vector<Voxel>& voxels,
             LampTouchesCell(cell, new_lamp->Bounds(), new_lamp->emissive);
         if (old_touch || new_touch) {
           if (new_lamp != nullptr) {
-            RefreshLamp(*local, cell, cached, lamp_id);
+            RefreshLamp(sampler, cell, cached, lamp_id);
           }
           dirty = true;
         }
@@ -428,13 +640,13 @@ void LightSampleCache::Sync(const std::vector<Voxel>& voxels,
         }
         const Vec3i from = ClosestCell(live.Bounds(), cell);
         if (SegmentHitsChanged(from, cell)) {
-          RefreshLamp(*local, cell, cached, live.id);
+          RefreshLamp(sampler, cell, cached, live.id);
           dirty = true;
         }
       }
 
       if (SegmentHitsChanged(cell, SunRayEnd(cell))) {
-        RefreshSun(*local, cell, cached);
+        RefreshSun(sampler, cell, cached);
         dirty = true;
       }
 
@@ -444,12 +656,22 @@ void LightSampleCache::Sync(const std::vector<Voxel>& voxels,
       }
 
       if (lamp_set_changed) {
-        AlignLamps(*local, cell, cached);
+        AlignLamps(sampler, cell, cached);
       }
+      const LightRgb before = cached.sources.combined;
       Recombine(cached);
+      if (!SameReceived(before, cached.sources.combined)) {
+        const std::uint64_t block = BlockKey(cell);
+        if (changed_blocks.empty() || changed_blocks.back() != block) {
+          changed_blocks.push_back(block);
+        }
+      }
       ++local_stats.refreshed;
     }
     std::lock_guard<std::mutex> lock(stats_mutex);
+    for (const std::uint64_t block : changed_blocks) {
+      block_changed_[block] = serial_;
+    }
     stats_.walked += local_stats.walked;
     stats_.dropped += local_stats.dropped;
     stats_.refreshed += local_stats.refreshed;
@@ -457,8 +679,13 @@ void LightSampleCache::Sync(const std::vector<Voxel>& voxels,
   });
 
   for (CachedCell* cached : items) {
-    if (cached->drop) {
-      cells_.erase(cached->key);
+    if (!cached->drop) {
+      continue;
+    }
+    if (cached->refs == 0) {
+      EraseCell(cached->key);
+    } else {
+      cached->filled = false;
     }
   }
 }
@@ -471,57 +698,71 @@ LightRgb LightSampleCache::At(Vec3i cell) {
     {
       std::shared_lock<std::shared_mutex> lock(miss_mutex_);
       const auto found = cells_.find(key);
-      if (found != cells_.end()) {
+      if (found != cells_.end() && found->second.filled) {
         return found->second.sources.combined;
       }
     }
     std::unique_lock<std::shared_mutex> lock(miss_mutex_);
-    auto found = cells_.find(key);
+    const auto found = cells_.find(key);
+    if (found != cells_.end() && found->second.filled) {
+      return found->second.sources.combined;
+    }
+    LightSampler local(voxels_);
     if (found != cells_.end()) {
+      FillCell(local, cell, found->second);
       return found->second.sources.combined;
     }
     CachedCell cached;
     cached.key = key;
-    LightSampler local(voxels_);
     FillCell(local, cell, cached);
-    found = cells_.emplace(key, std::move(cached)).first;
-    return found->second.sources.combined;
+    return InsertCell(key, std::move(cached)).sources.combined;
   }
-  auto found = cells_.find(key);
-  if (found == cells_.end()) {
-    CachedCell cached;
-    cached.key = key;
+  CachedCell* cached = FindCell(cell);
+  if (cached == nullptr || !cached->filled) {
     if (!sampler_) {
       sampler_ = std::make_unique<LightSampler>(voxels_);
     }
-    FillCell(*sampler_, cell, cached);
-    found = cells_.emplace(key, std::move(cached)).first;
-  }
-  found->second.cell = cell;
-  found->second.key = key;
-  found->second.sampled = true;
-  return found->second.sources.combined;
-}
-
-void LightSampleCache::BeginSamplePass() {
-  for (auto& [_, cached] : cells_) {
-    cached.sampled = false;
-  }
-}
-
-void LightSampleCache::EndSamplePass() {
-  for (auto it = cells_.begin(); it != cells_.end();) {
-    if (!it->second.sampled) {
-      it = cells_.erase(it);
+    if (cached == nullptr) {
+      CachedCell fresh;
+      fresh.key = key;
+      FillCell(*sampler_, cell, fresh);
+      cached = &InsertCell(key, std::move(fresh));
     } else {
-      ++it;
+      FillCell(*sampler_, cell, *cached);
+    }
+  }
+  if (in_pass_ && cached->pass != pass_) {
+    cached->pass = pass_;
+    ++cached->refs;
+    pass_cells_.push_back(key);
+  }
+  return cached->sources.combined;
+}
+
+void LightSampleCache::BeginSamples() {
+  ++pass_;
+  pass_cells_.clear();
+  in_pass_ = true;
+}
+
+std::vector<std::uint64_t> LightSampleCache::EndSamples() {
+  in_pass_ = false;
+  return std::vector<std::uint64_t>(pass_cells_.begin(), pass_cells_.end());
+}
+
+void LightSampleCache::Release(const std::vector<std::uint64_t>& keys) {
+  for (const std::uint64_t key : keys) {
+    const auto found = cells_.find(key);
+    if (found != cells_.end() && found->second.refs > 0 &&
+        --found->second.refs == 0) {
+      EraseCell(key);
     }
   }
 }
 
 bool LightSampleCache::TryGet(Vec3i cell, LightRgb& light) const {
   const auto found = cells_.find(LightCellKey(cell.x, cell.y, cell.z));
-  if (found == cells_.end()) {
+  if (found == cells_.end() || !found->second.filled) {
     return false;
   }
   light = found->second.sources.combined;
@@ -530,6 +771,13 @@ bool LightSampleCache::TryGet(Vec3i cell, LightRgb& light) const {
 
 void LightSampleCache::Clear() {
   cells_.clear();
+  blocks_.clear();
+  last_block_ = nullptr;
+  block_changed_.clear();
+  ++serial_;
+  oldest_known_serial_ = serial_;
+  pass_cells_.clear();
+  in_pass_ = false;
   voxels_.clear();
   by_id_.clear();
   sampler_.reset();
@@ -545,7 +793,9 @@ void LightSampleCache::CollectCells(std::vector<Vec3i>& cells) const {
   cells.clear();
   cells.reserve(cells_.size());
   for (const auto& [_, cached] : cells_) {
-    cells.push_back(cached.cell);
+    if (cached.filled) {
+      cells.push_back(cached.cell);
+    }
   }
 }
 

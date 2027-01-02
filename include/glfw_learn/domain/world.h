@@ -120,6 +120,10 @@ class LightSampler {
   std::vector<Voxel> voxels_;
   std::unordered_map<std::uint64_t, std::vector<std::size_t>> buckets_;
   std::vector<std::size_t> lamps_;
+  // Overlap cells that hold any voxel, inclusive. A ray that has left them can
+  // not hit anything more.
+  Vec3i first_bucket_{};
+  Vec3i last_bucket_{};
   mutable std::unordered_map<std::uint64_t, LightRgb> cache_;
   mutable std::vector<std::uint32_t> seen_;
   mutable std::uint32_t seen_tick_ = 1;

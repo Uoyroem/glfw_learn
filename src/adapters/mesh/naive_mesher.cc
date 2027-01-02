@@ -5,8 +5,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <unordered_map>
-#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "glfw_learn/adapters/sections/section_index.h"
@@ -51,13 +52,16 @@ class SnapshotIndex {
       for (int z = min_z; z <= max_z; ++z) {
         for (int y = min_y; y <= max_y; ++y) {
           for (int x = min_x; x <= max_x; ++x) {
-            buckets_[CellKey(x, y, z)].push_back(i);
+            buckets_[CellKey(x, y, z)].push_back(Entry{i, box});
           }
         }
       }
     }
   }
 
+  // Voxels that really overlap the box, without repeats. Sorted by voxel id:
+  // the order decides how a face is cut, and the snapshot order may change
+  // when an unrelated voxel comes or goes.
   void Collect(const domain::Aabb& box, std::vector<std::size_t>& ids) const {
     ids.clear();
     const int min_x = FloorDiv(box.min.x, domain::kOverlapCell);
@@ -66,7 +70,6 @@ class SnapshotIndex {
     const int max_x = FloorDiv(box.max.x - 1, domain::kOverlapCell);
     const int max_y = FloorDiv(box.max.y - 1, domain::kOverlapCell);
     const int max_z = FloorDiv(box.max.z - 1, domain::kOverlapCell);
-    std::unordered_set<std::size_t> unique;
     for (int z = min_z; z <= max_z; ++z) {
       for (int y = min_y; y <= max_y; ++y) {
         for (int x = min_x; x <= max_x; ++x) {
@@ -74,20 +77,32 @@ class SnapshotIndex {
           if (bucket == buckets_.end()) {
             continue;
           }
-          for (const std::size_t id : bucket->second) {
-            unique.insert(id);
+          for (const Entry& entry : bucket->second) {
+            if (domain::Overlaps(entry.bounds, box)) {
+              ids.push_back(entry.index);
+            }
           }
         }
       }
     }
-    ids.assign(unique.begin(), unique.end());
+    std::sort(ids.begin(), ids.end(), [this](std::size_t a, std::size_t b) {
+      return snapshot_[a].id < snapshot_[b].id;
+    });
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
   }
 
   const domain::Voxel& At(std::size_t index) const { return snapshot_[index]; }
 
  private:
+  // Bounds sit next to the index so a query does not look up every voxel of a
+  // crowded cell.
+  struct Entry {
+    std::size_t index = 0;
+    domain::Aabb bounds{};
+  };
+
   const std::vector<domain::Voxel>& snapshot_;
-  std::unordered_map<std::uint64_t, std::vector<std::size_t>> buckets_;
+  std::unordered_map<std::uint64_t, std::vector<Entry>> buckets_;
 };
 
 domain::Aabb FaceProbeBounds(const domain::Voxel& voxel, domain::FaceDir face) {
@@ -412,7 +427,6 @@ void EmitUnlitRect(application::SectionMesh& mesh, const domain::Voxel& voxel,
 void EmitLitRect(application::SectionMesh& mesh, const domain::Voxel& voxel,
                  domain::FaceDir face, const FaceRect& rect,
                  domain::LightSampleCache& lights, int depth, int quality) {
-  CornerColor corners[4]{};
   const int u_lo = CornerCoord(rect.u0, rect.u1, false);
   const int u_hi = CornerCoord(rect.u0, rect.u1, true);
   const int v_lo = CornerCoord(rect.v0, rect.v1, false);
@@ -425,10 +439,6 @@ void EmitLitRect(application::SectionMesh& mesh, const domain::Voxel& voxel,
       lights.At(FaceLightProbe(voxel, face, u_hi, v_hi));
   const domain::LightRgb light01 =
       lights.At(FaceLightProbe(voxel, face, u_lo, v_hi));
-  SampleCorner(voxel, face, light00, corners[0]);
-  SampleCorner(voxel, face, light10, corners[1]);
-  SampleCorner(voxel, face, light11, corners[2]);
-  SampleCorner(voxel, face, light01, corners[3]);
   const bool uniform = SameLight(light00, light10) &&
                        SameLight(light00, light11) &&
                        SameLight(light00, light01);
@@ -439,6 +449,11 @@ void EmitLitRect(application::SectionMesh& mesh, const domain::Voxel& voxel,
     ++max_depth;
   }
   if (uniform || width <= 1 || height <= 1 || depth >= max_depth) {
+    CornerColor corners[4]{};
+    SampleCorner(voxel, face, light00, corners[0]);
+    SampleCorner(voxel, face, light10, corners[1]);
+    SampleCorner(voxel, face, light11, corners[2]);
+    SampleCorner(voxel, face, light01, corners[3]);
     EmitQuad(mesh, voxel, face, rect.u0, rect.v0, rect.u1, rect.v1, corners);
     return;
   }
@@ -496,6 +511,20 @@ bool VoxelStartsInSection(const domain::Voxel& voxel,
   return SectionOf(voxel.origin) == id;
 }
 
+bool SameVoxel(const domain::Voxel& a, const domain::Voxel& b) {
+  for (int face = 0; face < domain::kFaceCount; ++face) {
+    const domain::FaceProps& left = a.faces[face];
+    const domain::FaceProps& right = b.faces[face];
+    if (left.r != right.r || left.g != right.g || left.b != right.b ||
+        left.a != right.a || left.light != right.light) {
+      return false;
+    }
+  }
+  return a.id == b.id && a.origin.x == b.origin.x && a.origin.y == b.origin.y &&
+         a.origin.z == b.origin.z && a.size == b.size &&
+         domain::SameEmissive(a.emissive, b.emissive);
+}
+
 }  // namespace
 
 void NaiveMesher::ApplyLightingEpoch() {
@@ -504,6 +533,7 @@ void NaiveMesher::ApplyLightingEpoch() {
     return;
   }
   cache_.Clear();
+  sections_.clear();
   prepared_full_snapshot_ = false;
   applied_lighting_epoch_ = epoch;
 }
@@ -542,10 +572,6 @@ void NaiveMesher::SetCacheReadOnly(bool read_only) {
   cache_.SetReadOnly(read_only);
 }
 
-void NaiveMesher::BeginCachedPass() { cache_.BeginSamplePass(); }
-
-void NaiveMesher::EndCachedPass() { cache_.EndSamplePass(); }
-
 application::SectionMesh NaiveMesher::Build(
     application::SectionId id, const std::vector<domain::Voxel>& snapshot,
     std::uint64_t generation) {
@@ -558,6 +584,9 @@ application::SectionMesh NaiveMesher::Build(
     prepared_full_snapshot_ = false;
     prepared_generation_ = generation;
   }
+  if (lighting_grid && !cache_.ReadOnly()) {
+    return BuildLit(id, snapshot, quality);
+  }
   application::SectionMesh mesh;
   const SnapshotIndex index(snapshot);
   for (const domain::Voxel& voxel : snapshot) {
@@ -568,6 +597,82 @@ application::SectionMesh NaiveMesher::Build(
       EmitVisibleFace(mesh, voxel, static_cast<domain::FaceDir>(face), index,
                       cache_, lighting_grid, quality);
     }
+  }
+  return mesh;
+}
+
+// Same mesh as building every face anew. A face is reused while its voxel is
+// the same and neither occupancy nor light changed next to it.
+application::SectionMesh NaiveMesher::BuildLit(
+    application::SectionId id, const std::vector<domain::Voxel>& snapshot,
+    int quality) {
+  ++build_;
+  SectionFaces& known = sections_[id];
+  std::optional<SnapshotIndex> index;
+  application::SectionMesh scratch;
+  std::vector<const VoxelMesh*> order;
+  std::size_t vertex_count = 0;
+  for (const domain::Voxel& voxel : snapshot) {
+    if (!VoxelStartsInSection(voxel, id)) {
+      continue;
+    }
+    const auto [found, created] = known.try_emplace(voxel.id);
+    VoxelMesh& entry = found->second;
+    const bool same_voxel = !created && SameVoxel(entry.voxel, voxel);
+    for (int face = 0; face < domain::kFaceCount; ++face) {
+      const auto dir = static_cast<domain::FaceDir>(face);
+      FaceMesh& kept = entry.faces[static_cast<std::size_t>(face)];
+      if (!same_voxel ||
+          cache_.ChangedSince(FaceProbeBounds(voxel, dir), entry.serial)) {
+        if (!index) {
+          index.emplace(snapshot);
+        }
+        scratch.vertices.clear();
+        scratch.indices.clear();
+        cache_.BeginSamples();
+        EmitVisibleFace(scratch, voxel, dir, *index, cache_, true, quality);
+        std::vector<std::uint64_t> cells = cache_.EndSamples();
+        // Released after the new samples are retained, so shared cells stay.
+        cache_.Release(kept.cells);
+        kept.cells = std::move(cells);
+        kept.vertices.assign(scratch.vertices.begin(), scratch.vertices.end());
+      }
+      vertex_count += kept.vertices.size();
+    }
+    entry.voxel = voxel;
+    entry.serial = cache_.Serial();
+    entry.build = build_;
+    order.push_back(&entry);
+  }
+
+  application::SectionMesh mesh;
+  mesh.vertices.reserve(vertex_count);
+  for (const VoxelMesh* entry : order) {
+    for (const FaceMesh& face : entry->faces) {
+      mesh.vertices.insert(mesh.vertices.end(), face.vertices.begin(),
+                           face.vertices.end());
+    }
+  }
+  mesh.indices.resize(vertex_count / 4 * 6);
+  std::uint32_t* out = mesh.indices.data();
+  for (std::uint32_t base = 0; base < vertex_count; base += 4) {
+    for (const std::uint32_t corner : {0u, 1u, 2u, 0u, 2u, 3u}) {
+      *out++ = base + corner;
+    }
+  }
+
+  for (auto it = known.begin(); it != known.end();) {
+    if (it->second.build == build_) {
+      ++it;
+      continue;
+    }
+    for (const FaceMesh& face : it->second.faces) {
+      cache_.Release(face.cells);
+    }
+    it = known.erase(it);
+  }
+  if (known.empty()) {
+    sections_.erase(id);
   }
   return mesh;
 }

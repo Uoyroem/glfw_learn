@@ -6,5 +6,6 @@ target_link_libraries(glfw_learn_tests PRIVATE glfw_learn_application glfw_learn
 add_test(NAME glfw_learn_tests COMMAND glfw_learn_tests)
 
 add_executable(glfw_learn_regression_tests regression_tests.cc)
-target_link_libraries(glfw_learn_regression_tests PRIVATE glfw_learn_application)
+target_link_libraries(glfw_learn_regression_tests PRIVATE glfw_learn_application
+                                                          glfw_learn_adapters)
 add_test(NAME glfw_learn_regression_tests COMMAND glfw_learn_regression_tests)

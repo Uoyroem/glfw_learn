@@ -185,14 +185,16 @@ inline Vec3i SunRayEnd(Vec3i cell) {
 }
 
 inline bool LampTouchesCell(Vec3i cell, const Aabb& lamp_box, Emissive emissive) {
-  const double intensity = LampStrength(emissive);
-  if (intensity <= 0.0) {
+  if (LampStrength(emissive) <= 0.0) {
     return false;
   }
-  const int distance_cells = DistanceToBox(cell, lamp_box);
-  const double distance_m = MetersFromCells(static_cast<double>(distance_cells));
-  const double falloff = LampFalloff(distance_m, intensity);
-  return falloff > 0.0 || distance_cells <= 0;
+  // Same answer as LampFalloff of the rounded DistanceToBox being above zero,
+  // without the square root: every cached cell asks this for every lamp.
+  constexpr double kReach = CellsFromMeters(kLampCutoffMeters) - 0.5;
+  const double dx = AxisDistance(cell.x, lamp_box.min.x, lamp_box.max.x);
+  const double dy = AxisDistance(cell.y, lamp_box.min.y, lamp_box.max.y);
+  const double dz = AxisDistance(cell.z, lamp_box.min.z, lamp_box.max.z);
+  return dx * dx + dy * dy + dz * dz < kReach * kReach;
 }
 
 }  // namespace glfw_learn::domain
