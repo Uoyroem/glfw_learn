@@ -392,9 +392,107 @@ void TestLightSyncWithRepeatedGeneration() {
   }
 }
 
+// Reused faces must be exactly what a new mesher would build.
+void TestReusedFacesMatchColdMesh() {
+  domain::World world;
+  for (int i = 0; i < 10; ++i) {
+    for (int j = 0; j < 2; ++j) {
+      world.AddVoxel(domain::Vec3i{i * 32, 0, j * 32}, 1, {},
+                     domain::VoxelTypeId::Ground);
+    }
+  }
+  const auto add = [&world](domain::Vec3i at, int level,
+                            domain::Emissive emissive = {}) {
+    return world
+        .AddVoxel(at, level, {}, domain::VoxelTypeId::Crate, emissive)
+        .value();
+  };
+  const domain::VoxelId crate = add({192, 32, 0}, 1);
+  const domain::VoxelId lamp =
+      add({64, 32, 0}, 2, domain::Emissive{255, 120, 40, 10});
+  const domain::VoxelId tile = world.OccupantAt(domain::Vec3i{160, 0, 0})->id;
+
+  const application::SectionId left{0, 0, 0};
+  const application::SectionId right{1, 0, 0};
+  adapters::NaiveMesher warm;
+  int quality = 16;
+  std::uint64_t generation = 0;
+  const auto build = [&](adapters::NaiveMesher& mesher,
+                         application::SectionId id) {
+    mesher.SetLighting(true, quality);
+    mesher.PrepareSnapshot(world.All(), generation);
+    return mesher.Build(id, world.All(), generation);
+  };
+  const auto check = [&](application::SectionId id, const char* message) {
+    adapters::NaiveMesher cold;
+    Expect(SameMesh(build(warm, id), build(cold, id)), message);
+  };
+  const auto check_both = [&](const char* message) {
+    ++generation;
+    check(left, message);
+    check(right, message);
+  };
+
+  check_both("the first build matches a cold mesh");
+  check_both("an unchanged world matches a cold mesh");
+  world.Push(crate, domain::Vec3i{1, 0, 0});
+  check_both("a moved voxel matches a cold mesh");
+  world.Push(lamp, domain::Vec3i{1, 0, 0});
+  check_both("a moved lamp matches a cold mesh");
+  domain::FaceProps red;
+  red.r = 220;
+  world.SetFace(tile, domain::FaceDir::Top, red);
+  check_both("a painted face matches a cold mesh");
+  world.SetEmissive(crate, domain::Emissive{40, 80, 255, 12});
+  check_both("a voxel that starts to glow matches a cold mesh");
+  const domain::VoxelId extra = add({128, 32, 0}, 3);
+  check_both("an added voxel matches a cold mesh");
+  world.Split(crate);
+  check_both("a split voxel matches a cold mesh");
+  world.RemoveVoxel(extra);
+  check_both("a removed voxel matches a cold mesh");
+
+  // The left section misses these generations and must still notice them.
+  for (int i = 0; i < 5; ++i) {
+    world.Push(lamp, domain::Vec3i{1, 0, 0});
+    ++generation;
+    check(right, "a section built every time matches a cold mesh");
+  }
+  check(left, "a section that skipped generations matches a cold mesh");
+  quality = 4;
+  check_both("another light quality matches a cold mesh");
+}
+
+// Sun rays stop where the world ends, not earlier.
+void TestFarVoxelStillShadows() {
+  domain::World world;
+  world.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {}, domain::VoxelTypeId::Ground);
+  const domain::Vec3i probe{16, 32, 16};
+  const domain::LightRgb open = domain::SampleLight(world.All(), probe);
+  // About 40 m along the sun direction.
+  const double length =
+      std::sqrt(domain::kSunDirX * domain::kSunDirX +
+                domain::kSunDirY * domain::kSunDirY +
+                domain::kSunDirZ * domain::kSunDirZ);
+  const auto along = [&](int start, double direction) {
+    const int cell = start + static_cast<int>(
+                                 domain::CellsFromMeters(40.0) * direction /
+                                 length);
+    return cell / 32 * 32;
+  };
+  world.AddVoxel(domain::Vec3i{along(probe.x, domain::kSunDirX),
+                               along(probe.y, domain::kSunDirY),
+                               along(probe.z, domain::kSunDirZ)},
+                 1, {});
+  const domain::LightRgb shaded = domain::SampleLight(world.All(), probe);
+  Expect(open.r > 0 && shaded.r < open.r, "a voxel 40 m away blocks the sun");
+}
+
 }  // namespace
 
 int main() {
+  TestReusedFacesMatchColdMesh();
+  TestFarVoxelStillShadows();
   TestLightSyncWithRepeatedGeneration();
   TestFinestPileMeshesFast();
   TestLightSyncIsCheapAfterBigChange();

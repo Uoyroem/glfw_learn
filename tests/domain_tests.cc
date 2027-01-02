@@ -2041,8 +2041,10 @@ int main() {
             << walk_stats.walked << ", dropped " << walk_stats.dropped
             << ", refreshed " << walk_stats.refreshed << ", filled "
             << walk_stats.filled << '\n';
-  Expect(walk_stats.walked > 100000,
-         "invalidation walks the cached sample cells");
+  Expect(walk_stats.dropped + walk_stats.refreshed + walk_stats.kept > 100000,
+         "invalidation accounts for every cached sample cell");
+  Expect(walk_stats.walked < 50000,
+         "invalidation skips blocks that the change can not reach");
   Expect(walk_stats.dropped + walk_stats.refreshed < 50000,
          "occupancy-diff refresh stays far below LightDirtyBounds");
 

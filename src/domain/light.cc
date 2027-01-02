@@ -43,6 +43,17 @@ LightSampler::LightSampler(const std::vector<Voxel>& voxels)
     const int max_x = LightFloorDiv(box.max.x - 1, kOverlapCell);
     const int max_y = LightFloorDiv(box.max.y - 1, kOverlapCell);
     const int max_z = LightFloorDiv(box.max.z - 1, kOverlapCell);
+    if (i == 0) {
+      first_bucket_ = Vec3i{min_x, min_y, min_z};
+      last_bucket_ = Vec3i{max_x, max_y, max_z};
+    } else {
+      first_bucket_ = Vec3i{std::min(first_bucket_.x, min_x),
+                            std::min(first_bucket_.y, min_y),
+                            std::min(first_bucket_.z, min_z)};
+      last_bucket_ = Vec3i{std::max(last_bucket_.x, max_x),
+                           std::max(last_bucket_.y, max_y),
+                           std::max(last_bucket_.z, max_z)};
+    }
     for (int z = min_z; z <= max_z; ++z) {
       for (int y = min_y; y <= max_y; ++y) {
         for (int x = min_x; x <= max_x; ++x) {
@@ -151,9 +162,17 @@ bool LightSampler::Occluded(Vec3i from, Vec3i to, VoxelId ignore_a,
     return false;
   };
 
+  const auto left_world = [](int hash, int step, int first, int last) {
+    return (step >= 0 && hash > last) || (step <= 0 && hash < first);
+  };
   const int max_steps = std::abs(end_x - hash_x) + std::abs(end_y - hash_y) +
                         std::abs(end_z - hash_z) + 3;
   for (int step = 0; step <= max_steps; ++step) {
+    if (left_world(hash_x, step_x, first_bucket_.x, last_bucket_.x) ||
+        left_world(hash_y, step_y, first_bucket_.y, last_bucket_.y) ||
+        left_world(hash_z, step_z, first_bucket_.z, last_bucket_.z)) {
+      return false;
+    }
     if (hits_bucket(hash_x, hash_y, hash_z)) {
       return true;
     }

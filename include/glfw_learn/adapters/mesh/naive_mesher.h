@@ -1,6 +1,10 @@
 #pragma once
 
+#include <array>
 #include <atomic>
+#include <cstdint>
+#include <unordered_map>
+#include <vector>
 
 #include "glfw_learn/application/ports.h"
 #include "glfw_learn/domain/light_cache.h"
@@ -23,8 +27,28 @@ class NaiveMesher final : public application::IMesher {
   const domain::LightSampleCache& Cache() const { return cache_; }
 
  private:
-  void ApplyLightingEpoch();
+  // One lit face as it was last built, and the light cells it retains.
+  struct FaceMesh {
+    std::vector<application::MeshVertex> vertices;
+    std::vector<std::uint64_t> cells;
+  };
+  struct VoxelMesh {
+    domain::Voxel voxel;
+    std::uint64_t serial = 0;
+    std::uint64_t build = 0;
+    std::array<FaceMesh, domain::kFaceCount> faces;
+  };
+  using SectionFaces = std::unordered_map<domain::VoxelId, VoxelMesh>;
 
+  void ApplyLightingEpoch();
+  application::SectionMesh BuildLit(application::SectionId id,
+                                    const std::vector<domain::Voxel>& snapshot,
+                                    int quality);
+
+  std::unordered_map<application::SectionId, SectionFaces,
+                     application::SectionIdHash>
+      sections_;
+  std::uint64_t build_ = 0;
   domain::LightSampleCache cache_;
   bool prepared_full_snapshot_ = false;
   std::uint64_t prepared_generation_ = 0;

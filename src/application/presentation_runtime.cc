@@ -1,6 +1,7 @@
 #include "glfw_learn/application/presentation_runtime.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace glfw_learn::application {
 namespace {
@@ -237,7 +238,7 @@ int PresentationRuntime::UploadReady(int limit) {
     }
     if (!SameMesh(state.gpu_mesh, state.ready_mesh)) {
       gpu_.Upload(id, state.ready_mesh);
-      state.gpu_mesh = state.ready_mesh;
+      state.gpu_mesh = std::move(state.ready_mesh);
     }
     state.gpu_generation = state.ready_generation;
     state.gpu_epoch = state.ready_epoch;
