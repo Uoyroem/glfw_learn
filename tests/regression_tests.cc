@@ -2,6 +2,8 @@
 #include <cmath>
 #include <iostream>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "glfw_learn/adapters/memory/memory_world_store.h"
 #include "glfw_learn/application/physics_runtime.h"
@@ -153,9 +155,116 @@ void TestPresentationFrameIsConsistent() {
   Expect(mismatches == 0, "the journal matches the snapshot taken with it");
 }
 
+void Settle(domain::World& world) {
+  for (int i = 0; i < 10; ++i) {
+    world.StepPhysics(kDt);
+  }
+}
+
+void TestRestingPileIsCheap() {
+  domain::World world;
+  world.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {}, domain::VoxelTypeId::Ground);
+  std::vector<domain::VoxelId> pieces{
+      world.AddVoxel(domain::Vec3i{0, 32, 0}, 1, {}).value()};
+  for (int depth = 0; depth < 5; ++depth) {
+    std::vector<domain::VoxelId> next;
+    for (const domain::VoxelId id : pieces) {
+      const auto children = world.Split(id).value();
+      next.insert(next.end(), children.begin(), children.end());
+    }
+    pieces = std::move(next);
+  }
+  Expect(pieces.size() == 32768, "a level-1 cube splits to the finest cells");
+  Settle(world);
+  // One step took over a second before bodies could rest, so the limit is far
+  // from both that and the real cost.
+  const auto started = std::chrono::steady_clock::now();
+  for (int i = 0; i < 20; ++i) {
+    world.StepPhysics(kDt);
+  }
+  const double ms = std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - started)
+                        .count();
+  Expect(ms / 20.0 < 5.0, "a resting pile of 32768 voxels is cheap to step");
+}
+
+void TestRestingBodiesWake() {
+  for (const bool remove_support : {true, false}) {
+    domain::World world;
+    for (int i = 0; i < 10; ++i) {
+      world.AddVoxel(domain::Vec3i{i * 32, 0, 0}, 1, {},
+                     domain::VoxelTypeId::Ground);
+    }
+    const auto add = [&world](int x, int y) {
+      return world.AddVoxel(domain::Vec3i{x, y, 0}, 1, {}).value();
+    };
+    const domain::VoxelId bottom = add(0, 32);
+    const domain::VoxelId middle = add(0, 64);
+    const domain::VoxelId top = add(0, 96);
+    const domain::VoxelId neighbor = add(64, 32);
+    Settle(world);
+
+    if (remove_support) {
+      world.RemoveVoxel(bottom);
+      for (int i = 0; i < 60; ++i) {
+        world.StepPhysics(kDt);
+      }
+      Expect(world.Find(middle)->origin.y == 32 &&
+                 world.Find(top)->origin.y == 64,
+             "a resting stack falls when its support disappears");
+      continue;
+    }
+
+    domain::PushIntent push;
+    push.active = true;
+    push.id = bottom;
+    push.dir_x = 1.0;
+    for (int i = 0; i < 20; ++i) {
+      world.StepPhysics(kDt, push);
+    }
+    const int x = world.Find(bottom)->origin.x;
+    Expect(x > 1, "a resting stack starts moving");
+    Expect(world.Find(middle)->origin.x == x && world.Find(top)->origin.x == x,
+           "a push at the bottom wakes the whole stack");
+    Expect(world.Find(neighbor)->origin.x == 64, "the neighbor still rests");
+    for (int i = 0; i < 40; ++i) {
+      world.StepPhysics(kDt, push);
+    }
+    Expect(world.Find(neighbor)->origin.x > 64,
+           "a shove wakes a resting voxel");
+  }
+}
+
+void TestPushDoesNotPressVoxelBehind() {
+  domain::World world;
+  world.AddVoxel(domain::Vec3i{0, 0, 0}, 1, {}, domain::VoxelTypeId::Ground);
+  // Small enough for both to share one overlap cell.
+  const domain::VoxelId behind =
+      world.AddVoxel(domain::Vec3i{0, 32, 0}, 5, {}).value();
+  const domain::VoxelId pushed =
+      world.AddVoxel(domain::Vec3i{0, 32, 2}, 5, {}).value();
+  // The wall keeps the pair together, and a heavy lifter could carry it.
+  world.AddVoxel(domain::Vec3i{0, 32, 4}, 4, {}, domain::VoxelTypeId::Ground);
+  world.SetMass(pushed, 100.0 * world.BodyOf(pushed)->mass);
+  domain::PushIntent push;
+  push.active = true;
+  push.id = pushed;
+  push.dir_y = 1.0;
+  push.dir_z = 1.0;
+  for (int i = 0; i < 20; ++i) {
+    world.StepPhysics(kDt, push);
+  }
+  Expect(world.Find(pushed)->origin.y > 32, "the pushed voxel lifts");
+  Expect(world.Find(behind)->origin.y == 32,
+         "a voxel behind the push is not pressed and lifted");
+}
+
 }  // namespace
 
 int main() {
+  TestRestingPileIsCheap();
+  TestRestingBodiesWake();
+  TestPushDoesNotPressVoxelBehind();
   TestLeavingVoxelKeepsSpeed();
   TestCatchingVoxelStillShares();
   TestPresentationFrameIsConsistent();

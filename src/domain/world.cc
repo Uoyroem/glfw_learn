@@ -101,6 +101,7 @@ std::optional<VoxelId> World::AddVoxel(Vec3i origin, int level, FaceProps fill,
   voxels_.emplace(voxel.id, voxel);
   IndexInsert(voxel.id, voxel.Bounds());
   BindBody(voxel.id, type, extent);
+  WakeRiders(voxel.Bounds(), voxel.Bounds());
   changes_.push_back(
       WorldChange{ChangeKind::Created, voxel.id, voxel.Bounds()});
   NoteLightChange(voxel.Bounds());
@@ -119,6 +120,7 @@ bool World::RemoveVoxel(VoxelId id) {
   const Aabb removed_bounds = it->second.Bounds();
   changes_.push_back(WorldChange{ChangeKind::Removed, id, removed_bounds});
   voxels_.erase(it);
+  WakeRiders(removed_bounds, removed_bounds);
   NoteLightChange(removed_bounds);
   return true;
 }
@@ -280,6 +282,8 @@ bool World::ShiftOccupancy(const std::vector<VoxelId>& group, Vec3i delta) {
     IndexErase(moved_id, old_bounds);
     voxel.origin = voxel.origin + delta;
     IndexInsert(moved_id, voxel.Bounds());
+    WakeBody(moved_id);
+    WakeRiders(old_bounds, voxel.Bounds());
     const Aabb moved_bounds = Union(old_bounds, voxel.Bounds());
     changes_.push_back(WorldChange{ChangeKind::Moved, moved_id, moved_bounds});
     NoteLightChange(moved_bounds);
@@ -621,8 +625,8 @@ bool World::OverlapsAny(const Aabb& box, VoxelId ignore) const {
         if (bucket == buckets_.end()) {
           continue;
         }
-        for (const VoxelId id : bucket->second) {
-          if (id != ignore && Overlaps(voxels_.at(id).Bounds(), box)) {
+        for (const BucketEntry& entry : bucket->second) {
+          if (entry.id != ignore && Overlaps(entry.bounds, box)) {
             return true;
           }
         }
@@ -686,6 +690,7 @@ VoxelId World::Insert(Voxel voxel) {
   voxels_.emplace(voxel.id, voxel);
   IndexInsert(voxel.id, voxel.Bounds());
   BindBody(voxel.id, voxel.type, voxel.Extent());
+  WakeRiders(voxel.Bounds(), voxel.Bounds());
   changes_.push_back(
       WorldChange{ChangeKind::Created, voxel.id, voxel.Bounds()});
   NoteLightChange(voxel.Bounds());
@@ -718,6 +723,7 @@ void World::BindBody(VoxelId id, VoxelTypeId type, int extent) {
   impl_->registry.emplace<Splittable>(entity);
   impl_->registry.emplace<Friction>(entity, Friction{friction, kinetic});
   impl_->registry.emplace<StepRemainder>(entity);
+  WakeBody(id);
 }
 
 void World::UnbindBody(VoxelId id) {
@@ -727,6 +733,22 @@ void World::UnbindBody(VoxelId id) {
   }
   impl_->registry.destroy(entity->second);
   impl_->entities.erase(entity);
+  impl_->awake.erase(id);
+}
+
+void World::WakeBody(VoxelId id) { impl_->awake.insert(id); }
+
+void World::WakeRiders(const Aabb& before, const Aabb& after) {
+  Aabb layer = Union(before, after);
+  layer.min.y = std::min(before.max.y, after.max.y);
+  layer.max.y += kGridStep;
+  std::vector<VoxelId> riders;
+  CollectOverlapping(layer, riders);
+  for (const VoxelId rider : riders) {
+    if (!IsStatic(rider)) {
+      WakeBody(rider);
+    }
+  }
 }
 
 bool World::IsStatic(VoxelId id) const {
@@ -751,7 +773,7 @@ void World::IndexInsert(VoxelId id, const Aabb& box) {
   for (int z = min_z; z <= max_z; ++z) {
     for (int y = min_y; y <= max_y; ++y) {
       for (int x = min_x; x <= max_x; ++x) {
-        buckets_[CellKey(x, y, z)].push_back(id);
+        buckets_[CellKey(x, y, z)].push_back(BucketEntry{id, box});
       }
     }
   }
@@ -771,9 +793,15 @@ void World::IndexErase(VoxelId id, const Aabb& box) {
         if (bucket == buckets_.end()) {
           continue;
         }
-        auto& ids = bucket->second;
-        ids.erase(std::remove(ids.begin(), ids.end(), id), ids.end());
-        if (ids.empty()) {
+        std::vector<BucketEntry>& entries = bucket->second;
+        for (BucketEntry& entry : entries) {
+          if (entry.id == id) {
+            entry = entries.back();
+            entries.pop_back();
+            break;
+          }
+        }
+        if (entries.empty()) {
           buckets_.erase(bucket);
         }
       }
@@ -797,29 +825,31 @@ void World::CollectOverlapping(const Aabb& box,
   const long long cells = static_cast<long long>(max_x - min_x + 1) *
                           static_cast<long long>(max_y - min_y + 1) *
                           static_cast<long long>(max_z - min_z + 1);
-  std::unordered_set<VoxelId> unique;
+  const auto collect = [&box, &ids](const std::vector<BucketEntry>& bucket) {
+    for (const BucketEntry& entry : bucket) {
+      if (Overlaps(entry.bounds, box)) {
+        ids.push_back(entry.id);
+      }
+    }
+  };
   if (cells > 4096) {
     for (const auto& [_, bucket] : buckets_) {
-      for (const VoxelId id : bucket) {
-        unique.insert(id);
-      }
+      collect(bucket);
     }
   } else {
     for (int z = min_z; z <= max_z; ++z) {
       for (int y = min_y; y <= max_y; ++y) {
         for (int x = min_x; x <= max_x; ++x) {
           const auto bucket = buckets_.find(CellKey(x, y, z));
-          if (bucket == buckets_.end()) {
-            continue;
-          }
-          for (const VoxelId id : bucket->second) {
-            unique.insert(id);
+          if (bucket != buckets_.end()) {
+            collect(bucket->second);
           }
         }
       }
     }
   }
-  ids.assign(unique.begin(), unique.end());
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
 }
 
 }  // namespace glfw_learn::domain

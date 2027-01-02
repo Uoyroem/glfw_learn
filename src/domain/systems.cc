@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -178,23 +179,6 @@ int World::StepPhysics(double dt, PushIntent push) {
     }
   }
 
-  std::vector<VoxelId> dynamic_ids;
-  dynamic_ids.reserve(voxels_.size());
-  for (const auto& [id, _] : voxels_) {
-    if (!IsStatic(id)) {
-      dynamic_ids.push_back(id);
-    }
-  }
-  std::sort(dynamic_ids.begin(), dynamic_ids.end());
-
-  for (const VoxelId id : dynamic_ids) {
-    const entt::entity entity = entity_of(id);
-    if (entity == entt::null || !impl_->registry.all_of<Velocity>(entity)) {
-      continue;
-    }
-    impl_->registry.get<Velocity>(entity).y -= kGravity * dt;
-  }
-
   auto find_support = [this](const Voxel& voxel) -> VoxelId {
     if (voxel.Bounds().min.y == 0) {
       return 0;
@@ -207,7 +191,6 @@ int World::StepPhysics(double dt, PushIntent push) {
     if (layer.min.y < layer.max.y) {
       std::vector<VoxelId> candidates;
       CollectOverlapping(layer, candidates);
-      std::sort(candidates.begin(), candidates.end());
       for (const VoxelId other_id : candidates) {
         if (other_id == voxel.id) {
           continue;
@@ -231,8 +214,11 @@ int World::StepPhysics(double dt, PushIntent push) {
     return best;
   };
 
-  auto supported = [&](const Voxel& voxel) {
-    return voxel.Bounds().min.y == 0 || find_support(voxel) != 0;
+  auto supported = [this](const Voxel& voxel) {
+    Aabb layer = voxel.Bounds();
+    layer.max.y = layer.min.y;
+    layer.min.y -= kGridStep;
+    return layer.max.y == 0 || OverlapsAny(layer, voxel.id);
   };
 
   std::unordered_set<VoxelId> driven;
@@ -247,7 +233,124 @@ int World::StepPhysics(double dt, PushIntent push) {
     }
   }
 
-  std::vector<VoxelId> by_height = dynamic_ids;
+  auto touching_neighbors = [this](const Voxel& voxel, int axis, int sign) {
+    std::vector<VoxelId> found;
+    Aabb side = voxel.Bounds();
+    if (axis == 0) {
+      if (sign > 0) {
+        side.min.x = side.max.x;
+        side.max.x += kGridStep;
+      } else {
+        side.max.x = side.min.x;
+        side.min.x -= kGridStep;
+      }
+    } else if (sign > 0) {
+      side.min.z = side.max.z;
+      side.max.z += kGridStep;
+    } else {
+      side.max.z = side.min.z;
+      side.min.z -= kGridStep;
+    }
+    std::vector<VoxelId> candidates;
+    CollectOverlapping(side, candidates);
+    for (const VoxelId other_id : candidates) {
+      if (other_id != voxel.id &&
+          FacesTouch(voxel, voxels_.at(other_id), axis)) {
+        found.push_back(other_id);
+      }
+    }
+    return found;
+  };
+
+  auto remember_press = [this](VoxelId a, VoxelId b) {
+    if (a == 0 || b == 0 || a == b) {
+      return;
+    }
+    for (const SidePress& press : impl_->presses) {
+      if ((press.a == a && press.b == b) || (press.a == b && press.b == a)) {
+        return;
+      }
+    }
+    impl_->presses.push_back(SidePress{a, b});
+  };
+
+  if (push.active && horiz > 1.0e-9 && Find(push.id) != nullptr) {
+    const Voxel& pusher = *Find(push.id);
+    if (std::fabs(dir_x) > 1.0e-6) {
+      for (const VoxelId other :
+           touching_neighbors(pusher, 0, dir_x >= 0.0 ? 1 : -1)) {
+        remember_press(push.id, other);
+      }
+    }
+    if (std::fabs(dir_z) > 1.0e-6) {
+      for (const VoxelId other :
+           touching_neighbors(pusher, 1, dir_z >= 0.0 ? 1 : -1)) {
+        remember_press(push.id, other);
+      }
+    }
+  }
+
+  impl_->presses.erase(
+      std::remove_if(impl_->presses.begin(), impl_->presses.end(),
+                     [this](const SidePress& press) {
+                       const Voxel* a = Find(press.a);
+                       const Voxel* b = Find(press.b);
+                       if (a == nullptr || b == nullptr) {
+                         return true;
+                       }
+                       return !FacesTouch(*a, *b, 0) && !FacesTouch(*a, *b, 1);
+                     }),
+      impl_->presses.end());
+
+  // Sleeping bodies may only be skipped while nothing around them can change
+  // their state. An awake body can carry whatever rests on it and lift what it
+  // is pressed to, so those join the step too, all the way up the stack.
+  std::unordered_map<VoxelId, std::vector<VoxelId>> pressed;
+  for (const SidePress& press : impl_->presses) {
+    pressed[press.a].push_back(press.b);
+    pressed[press.b].push_back(press.a);
+  }
+  std::vector<VoxelId> active;
+  std::unordered_set<VoxelId> is_active;
+  auto activate = [&](VoxelId id) {
+    if (!IsStatic(id) && is_active.insert(id).second) {
+      active.push_back(id);
+    }
+  };
+  for (const VoxelId id : impl_->awake) {
+    activate(id);
+  }
+  impl_->awake.clear();
+  for (const VoxelId id : driven) {
+    activate(id);
+  }
+  std::vector<VoxelId> riders;
+  for (std::size_t i = 0; i < active.size(); ++i) {
+    const VoxelId id = active[i];
+    Aabb layer = voxels_.at(id).Bounds();
+    layer.min.y = layer.max.y;
+    layer.max.y += kGridStep;
+    CollectOverlapping(layer, riders);
+    for (const VoxelId rider : riders) {
+      activate(rider);
+    }
+    if (const auto partners = pressed.find(id); partners != pressed.end()) {
+      for (const VoxelId partner : partners->second) {
+        activate(partner);
+      }
+    }
+  }
+  std::sort(active.begin(), active.end());
+
+  std::vector<StepRemainder> start_remainders;
+  start_remainders.reserve(active.size());
+  for (const VoxelId id : active) {
+    const entt::entity entity = entity_of(id);
+    start_remainders.push_back(impl_->registry.get<StepRemainder>(entity));
+    impl_->registry.get<Velocity>(entity).y -= kGravity * dt;
+  }
+
+  std::vector<VoxelId> by_height = active;
   std::sort(by_height.begin(), by_height.end(), [this](VoxelId a, VoxelId b) {
     const Voxel* va = Find(a);
     const Voxel* vb = Find(b);
@@ -385,111 +488,7 @@ int World::StepPhysics(double dt, PushIntent push) {
     }
   }
 
-  auto touching_neighbor = [this](const Voxel& voxel, int axis,
-                                  int sign) -> VoxelId {
-    Aabb side = voxel.Bounds();
-    if (axis == 0) {
-      if (sign > 0) {
-        side.min.x = side.max.x;
-        side.max.x += kGridStep;
-      } else {
-        side.max.x = side.min.x;
-        side.min.x -= kGridStep;
-      }
-    } else if (sign > 0) {
-      side.min.z = side.max.z;
-      side.max.z += kGridStep;
-    } else {
-      side.max.z = side.min.z;
-      side.min.z -= kGridStep;
-    }
-    std::vector<VoxelId> candidates;
-    CollectOverlapping(side, candidates);
-    std::sort(candidates.begin(), candidates.end());
-    VoxelId best = 0;
-    for (const VoxelId other_id : candidates) {
-      if (other_id == voxel.id) {
-        continue;
-      }
-      if (FacesTouch(voxel, voxels_.at(other_id), axis)) {
-        best = other_id;
-        break;
-      }
-    }
-    return best;
-  };
-
-  auto touching_neighbors = [this](const Voxel& voxel, int axis, int sign) {
-    std::vector<VoxelId> found;
-    Aabb side = voxel.Bounds();
-    if (axis == 0) {
-      if (sign > 0) {
-        side.min.x = side.max.x;
-        side.max.x += kGridStep;
-      } else {
-        side.max.x = side.min.x;
-        side.min.x -= kGridStep;
-      }
-    } else if (sign > 0) {
-      side.min.z = side.max.z;
-      side.max.z += kGridStep;
-    } else {
-      side.max.z = side.min.z;
-      side.min.z -= kGridStep;
-    }
-    std::vector<VoxelId> candidates;
-    CollectOverlapping(side, candidates);
-    std::sort(candidates.begin(), candidates.end());
-    for (const VoxelId other_id : candidates) {
-      if (other_id != voxel.id &&
-          FacesTouch(voxel, voxels_.at(other_id), axis)) {
-        found.push_back(other_id);
-      }
-    }
-    return found;
-  };
-
-  auto remember_press = [this](VoxelId a, VoxelId b) {
-    if (a == 0 || b == 0 || a == b) {
-      return;
-    }
-    for (const SidePress& press : impl_->presses) {
-      if ((press.a == a && press.b == b) || (press.a == b && press.b == a)) {
-        return;
-      }
-    }
-    impl_->presses.push_back(SidePress{a, b});
-  };
-
-  if (push.active && horiz > 1.0e-9 && Find(push.id) != nullptr) {
-    const Voxel& pusher = *Find(push.id);
-    if (std::fabs(dir_x) > 1.0e-6) {
-      for (const VoxelId other :
-           touching_neighbors(pusher, 0, dir_x >= 0.0 ? 1 : -1)) {
-        remember_press(push.id, other);
-      }
-    }
-    if (std::fabs(dir_z) > 1.0e-6) {
-      for (const VoxelId other :
-           touching_neighbors(pusher, 1, dir_z >= 0.0 ? 1 : -1)) {
-        remember_press(push.id, other);
-      }
-    }
-  }
-
-  impl_->presses.erase(
-      std::remove_if(impl_->presses.begin(), impl_->presses.end(),
-                     [this](const SidePress& press) {
-                       const Voxel* a = Find(press.a);
-                       const Voxel* b = Find(press.b);
-                       if (a == nullptr || b == nullptr) {
-                         return true;
-                       }
-                       return !FacesTouch(*a, *b, 0) && !FacesTouch(*a, *b, 1);
-                     }),
-      impl_->presses.end());
-
-  for (const VoxelId id : dynamic_ids) {
+  for (const VoxelId id : active) {
     const Voxel* voxel = Find(id);
     const entt::entity entity = entity_of(id);
     if (voxel == nullptr || entity == entt::null ||
@@ -500,15 +499,11 @@ int World::StepPhysics(double dt, PushIntent push) {
     double carrier_vy = 0.0;
     int carriers = 0;
     std::vector<VoxelId> lifters;
-    for (const SidePress& press : impl_->presses) {
-      VoxelId other = 0;
-      if (press.a == id) {
-        other = press.b;
-      } else if (press.b == id) {
-        other = press.a;
-      } else {
-        continue;
-      }
+    const auto partners = pressed.find(id);
+    if (partners == pressed.end()) {
+      continue;
+    }
+    for (const VoxelId other : partners->second) {
       const entt::entity other_entity = entity_of(other);
       if (other_entity == entt::null ||
           !impl_->registry.all_of<Velocity>(other_entity)) {
@@ -553,7 +548,7 @@ int World::StepPhysics(double dt, PushIntent push) {
     }
   }
 
-  for (const VoxelId id : dynamic_ids) {
+  for (const VoxelId id : active) {
     const Voxel* voxel = Find(id);
     const entt::entity entity = entity_of(id);
     if (voxel == nullptr || entity == entt::null ||
@@ -608,10 +603,24 @@ int World::StepPhysics(double dt, PushIntent push) {
     return group;
   };
 
+  // A shove reached a sleeping body. Give it the state it would have had if it
+  // had taken part from the start: until the vertical pass zeroes it, gravity
+  // is already in its speed.
+  std::vector<VoxelId> shoved_awake;
+  auto wake_shoved = [&](VoxelId id, Axis axis) {
+    if (!is_active.insert(id).second) {
+      return;
+    }
+    shoved_awake.push_back(id);
+    if (axis == Axis::Y) {
+      impl_->registry.get<Velocity>(entity_of(id)).y -= kGravity * dt;
+    }
+  };
+
   int moved = 0;
   const Axis axes[] = {Axis::Y, Axis::X, Axis::Z};
   for (const Axis axis : axes) {
-    std::vector<VoxelId> order = dynamic_ids;
+    std::vector<VoxelId> order = active;
     if (axis == Axis::Y) {
       order = by_height;
     }
@@ -656,6 +665,9 @@ int World::StepPhysics(double dt, PushIntent push) {
         double shared_remainder = axis_remainder;
         bool blocked_by_leaver = false;
         if (chain.size() > 1) {
+          for (const VoxelId member : chain) {
+            wake_shoved(member, axis);
+          }
           const std::vector<VoxelId> contact = contact_group(id, axis, sign);
           blocked_by_leaver = contact.size() < chain.size();
           if (contact.size() == 1) {
@@ -733,16 +745,34 @@ int World::StepPhysics(double dt, PushIntent push) {
     }
   }
 
-  for (const VoxelId id : dynamic_ids) {
-    const entt::entity entity = entity_of(id);
-    if (entity == entt::null ||
-        !impl_->registry.all_of<Velocity, PrevHoriz>(entity)) {
-      continue;
+  for (std::size_t i = 0; i < active.size(); ++i) {
+    const entt::entity entity = entity_of(active[i]);
+    const Velocity& velocity = impl_->registry.get<Velocity>(entity);
+    const StepRemainder& remainder = impl_->registry.get<StepRemainder>(entity);
+    const StepRemainder& start = start_remainders[i];
+    PrevHoriz& prev = impl_->registry.get<PrevHoriz>(entity);
+    // The step changed nothing, so the next one will not either. A whole cell
+    // in the remainder means the body still waits for a free cell.
+    const bool rests = velocity.x == 0.0 && velocity.y == 0.0 &&
+                       velocity.z == 0.0 && prev.x == 0.0 && prev.z == 0.0 &&
+                       remainder.x == start.x && remainder.y == start.y &&
+                       remainder.z == start.z &&
+                       std::fabs(remainder.x) < 1.0 &&
+                       std::fabs(remainder.y) < 1.0 &&
+                       std::fabs(remainder.z) < 1.0;
+    prev.x = velocity.x;
+    prev.z = velocity.z;
+    if (!rests) {
+      WakeBody(active[i]);
     }
+  }
+  for (const VoxelId id : shoved_awake) {
+    const entt::entity entity = entity_of(id);
     const Velocity& velocity = impl_->registry.get<Velocity>(entity);
     PrevHoriz& prev = impl_->registry.get<PrevHoriz>(entity);
     prev.x = velocity.x;
     prev.z = velocity.z;
+    WakeBody(id);
   }
 
   return moved;

@@ -17,5 +17,5 @@ Read `docs/agent/grid-and-light.md` and `docs/agent/physics.md` before changing 
 - `World::Split` requires `Splittable` and refuses when `kMaxVoxelCount` is exhausted. The finest voxel, size 64, does not split further.
 - Only the player hit splits. Body collisions do not split. Buttons 1/2/3 are 1/2/3 depth steps of the aimed voxel threshold.
 - `World::Merge` accepts exactly one gap-free octet of the same size and type. Merge does not run itself every frame. Size 2 does not merge further.
-- Overlap uses the spatial hash with cell `kOverlapCell`. Do not restore a full scan of every voxel on each physics step.
+- Overlap uses the spatial hash with cell `kOverlapCell`. Do not restore a full scan of every voxel on each physics step. Resting bodies are skipped; code that moves a voxel or changes its speed must wake it.
 - Later world mechanics belong in domain, not in the frame loop.

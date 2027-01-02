@@ -28,7 +28,8 @@
 - The split threshold is fracture energy times voxel volume: plain 16000 J/m³, crate 12000 J/m³. Split speed depends on material, not voxel size. A level-1 cube is meant to survive a fall of about 2 m and split from the hit button.
 - Buttons 1/2/3 apply 1/2/3 times the aimed voxel threshold and 1/2/3 split-depth steps. `World::Impact` spends that energy and repeats `Split` until the depth is spent or the voxel is the finest. The force cap is `kMaxImpactForce`.
 - The world holds at most `kMaxVoxelCount` voxels, currently 65536. That is a budget. A full split of one level-1 cube down to the finest cell is promised only at six levels. `Split` refuses when the limit is exhausted.
-- Overlaps are found by a spatial hash with cell `kOverlapCell`. A full scan of every voxel on each physics step must not be restored.
+- Overlaps are found by a spatial hash with cell `kOverlapCell`. A full scan of every voxel on each physics step must not be restored. A bucket stores bounds next to the id, and a query returns only bodies that really overlap the box, sorted.
+- A body rests when a step leaves its speed at zero and its remainder unchanged. `StepPhysics` visits only awake bodies, everything stacked on them, the pushed support chain, and side-press partners. Resting must not change the result: skip a body only if a step would leave it as it is. A body wakes when it is created, moved, pushed, or shoved, and when a voxel under it is added, removed, or moved. New code that changes a body's speed or remainder, or moves voxels, must call `WakeBody` or `WakeRiders`.
 - A weak push still only moves. A hit first splits; falling and pushes of fragments then use ordinary physics.
 - On desktop, hit force is keys `1`, `2`, `3`. On the phone, when aiming, three purple buttons appear; brighter means a stronger hit. Hold does not repeat the hit. See also `docs/agent/input-and-menu.md`.
 - Later world mechanics belong in domain, not in the frame loop.
