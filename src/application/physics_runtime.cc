@@ -196,11 +196,13 @@ std::shared_ptr<const WorldSnapshot> PhysicsRuntime::LatestSnapshot() const {
   return published_;
 }
 
-std::vector<domain::WorldChange> PhysicsRuntime::DrainPresentationJournal() {
+PresentationFrame PhysicsRuntime::TakePresentationFrame() {
   std::lock_guard<std::mutex> lock(mutex_);
-  std::vector<domain::WorldChange> journal = std::move(presentation_journal_);
+  PresentationFrame frame;
+  frame.snapshot = published_;
+  frame.journal = std::move(presentation_journal_);
   presentation_journal_.clear();
-  return journal;
+  return frame;
 }
 
 std::uint64_t PhysicsRuntime::StepsRun() const {

@@ -6,6 +6,7 @@
 #include <mutex>
 #include <queue>
 #include <thread>
+#include <vector>
 
 #include "glfw_learn/application/fixed_step.h"
 #include "glfw_learn/application/ports.h"
@@ -23,6 +24,13 @@ struct WorldCommand {
   domain::FaceProps props{};
   int force = 0;
   domain::PushIntent sharp{};
+};
+
+// A snapshot and every change up to it, taken together. The journal never
+// holds a change that the snapshot does not show.
+struct PresentationFrame {
+  std::shared_ptr<const WorldSnapshot> snapshot;
+  std::vector<domain::WorldChange> journal;
 };
 
 // Owns the live World after Start. The frame thread only queues commands,
@@ -54,7 +62,7 @@ class PhysicsRuntime {
   void RunTick(double frame_dt, bool can_draw);
 
   std::shared_ptr<const WorldSnapshot> LatestSnapshot() const;
-  std::vector<domain::WorldChange> DrainPresentationJournal();
+  PresentationFrame TakePresentationFrame();
   std::uint64_t StepsRun() const;
 
  private:

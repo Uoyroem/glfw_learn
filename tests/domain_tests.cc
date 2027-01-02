@@ -1504,10 +1504,10 @@ int main() {
   journal_store.GetWorld().AddVoxel(domain::Vec3i{0, 64, 0}, 1, {});
   journal_store.GetWorld().AddVoxel(domain::Vec3i{256, 64, 0}, 1, {});
   application::PhysicsRuntime journal_runtime(journal_store);
-  journal_runtime.DrainPresentationJournal();
+  journal_runtime.TakePresentationFrame().journal;
   journal_runtime.RunTick(0.1, true);
   journal_runtime.RunTick(0.1, true);
-  const auto skipped_journal = journal_runtime.DrainPresentationJournal();
+  const auto skipped_journal = journal_runtime.TakePresentationFrame().journal;
   adapters::SectionIndex journal_sections;
   adapters::NaiveMesher journal_mesher;
   CountingGpu journal_gpu;

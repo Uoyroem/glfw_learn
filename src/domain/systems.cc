@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cmath>
+#include <set>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "domain/world_impl.h"
@@ -8,6 +10,9 @@
 
 namespace glfw_learn::domain {
 namespace {
+
+// Equal speeds count as contact. This only hides float rounding, in cells/s.
+constexpr double kContactSpeedSlop = 1.0e-6;
 
 enum class Axis { Y = 0, X = 1, Z = 2 };
 
@@ -561,6 +566,48 @@ int World::StepPhysics(double dt, PushIntent push) {
     velocity.y = std::clamp(velocity.y, -kMaxSpeed, kMaxSpeed);
   }
 
+  // Bodies that take part in an inelastic contact along one axis step. Starts
+  // from the mover and absorbs the slowest touched body first, until every
+  // body still in the way is already moving away from the group.
+  auto contact_group = [&](VoxelId id, Axis axis, int sign) {
+    const Vec3i delta = AxisDelta(axis, sign);
+    auto speed_of = [&](VoxelId member) {
+      const Velocity* velocity =
+          impl_->registry.try_get<Velocity>(entity_of(member));
+      return velocity == nullptr ? 0.0 : AxisValue(*velocity, axis) * sign;
+    };
+    std::set<std::pair<double, VoxelId>> waiting;
+    std::unordered_set<VoxelId> seen{id};
+    std::vector<VoxelId> group;
+    std::vector<VoxelId> candidates;
+    double mass_sum = 0.0;
+    double momentum = 0.0;
+    auto absorb = [&](VoxelId member) {
+      group.push_back(member);
+      mass_sum += mass_of(member);
+      momentum += mass_of(member) * speed_of(member);
+      const Aabb dest = Shift(voxels_.at(member).Bounds(), delta);
+      CollectOverlapping(dest, candidates);
+      for (const VoxelId other : candidates) {
+        if (Overlaps(dest, voxels_.at(other).Bounds()) &&
+            seen.insert(other).second) {
+          waiting.emplace(speed_of(other), other);
+        }
+      }
+    };
+    absorb(id);
+    while (!waiting.empty()) {
+      const auto slowest = waiting.begin();
+      if (slowest->first > momentum / mass_sum + kContactSpeedSlop) {
+        break;
+      }
+      const VoxelId next = slowest->second;
+      waiting.erase(slowest);
+      absorb(next);
+    }
+    return group;
+  };
+
   int moved = 0;
   const Axis axes[] = {Axis::Y, Axis::X, Axis::Z};
   for (const Axis axis : axes) {
@@ -607,11 +654,19 @@ int World::StepPhysics(double dt, PushIntent push) {
 
         double shared_velocity = axis_velocity;
         double shared_remainder = axis_remainder;
+        bool blocked_by_leaver = false;
         if (chain.size() > 1) {
+          const std::vector<VoxelId> contact = contact_group(id, axis, sign);
+          blocked_by_leaver = contact.size() < chain.size();
+          if (contact.size() == 1) {
+            // Everything ahead is leaving. Keep speed and remainder, and take
+            // the cell once it is free.
+            break;
+          }
           double mass_sum = 0.0;
           double momentum = 0.0;
           double remainder_sum = 0.0;
-          for (const VoxelId member : chain) {
+          for (const VoxelId member : contact) {
             const entt::entity member_entity = entity_of(member);
             if (member_entity == entt::null ||
                 !impl_->registry.all_of<Velocity, StepRemainder>(
@@ -632,7 +687,7 @@ int World::StepPhysics(double dt, PushIntent push) {
             shared_velocity = momentum / mass_sum;
             shared_remainder = remainder_sum / mass_sum;
           }
-          for (const VoxelId member : chain) {
+          for (const VoxelId member : contact) {
             carried.insert(member);
             const entt::entity member_entity = entity_of(member);
             if (member_entity == entt::null ||
@@ -647,7 +702,7 @@ int World::StepPhysics(double dt, PushIntent push) {
           }
           axis_velocity = shared_velocity;
           axis_remainder = shared_remainder;
-          if (std::fabs(shared_remainder) < 1.0 ||
+          if (blocked_by_leaver || std::fabs(shared_remainder) < 1.0 ||
               shared_remainder * static_cast<double>(sign) <= 0.0) {
             break;
           }
