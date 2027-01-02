@@ -116,9 +116,8 @@ void RunSession(application::IWorldStore& store,
   auto latest_snapshot = [&]() { return runtime.LatestSnapshot(); };
 
   host.PollEvents();
-  if (const auto first = latest_snapshot()) {
+  if (const auto first = runtime.TakePresentationFrame().snapshot) {
     presentation.Bootstrap(*first, [&] { host.PollEvents(); });
-    runtime.DrainPresentationJournal();
   }
   mesh_runtime.Start();
   runtime.Start();
@@ -258,11 +257,12 @@ void RunSession(application::IWorldStore& store,
       runtime.SetHoldIntent(calm);
       runtime.Wake(static_cast<double>(delta_time), true);
 
-      const auto drawn = latest_snapshot();
+      const application::PresentationFrame frame =
+          runtime.TakePresentationFrame();
+      const auto& drawn = frame.snapshot;
       if (drawn) {
         presentation.Collect(mesh_runtime);
-        presentation.Merge(runtime.DrainPresentationJournal(),
-                           drawn->generation, &drawn->voxels);
+        presentation.Merge(frame.journal, drawn->generation, &drawn->voxels);
         presentation.Dispatch(mesh_runtime, drawn);
         host.SetAiming(PickVoxel(drawn->voxels, camera).has_value());
       }
